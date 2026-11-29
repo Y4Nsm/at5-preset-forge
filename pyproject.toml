@@ -64,7 +64,7 @@ at5-forge = "at5_forge.cli.main:main"
 include = ["at5_forge*"]
 
 [tool.setuptools.package-data]
-at5_forge = ["templates/*"]
+at5_forge = ["templates/*.md", "templates/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

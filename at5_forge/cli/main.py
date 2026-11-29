@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 
 from at5_forge import __version__
-from at5_forge.paths import resolve_paths
+from at5_forge.cli.commands import (
+    handle_compile,
+    handle_info,
+    handle_init,
+    handle_inventory,
+    handle_new_preset,
+    handle_validate,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -19,8 +25,56 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"at5-forge {__version__}")
 
     sub = parser.add_subparsers(dest="command")
+
     info_cmd = sub.add_parser("info", help="Print package version and resolved local paths.")
     info_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+
+    init_cmd = sub.add_parser("init", help="Build local inventory.json from .at5p corpus and optional .pak.")
+    init_cmd.add_argument("--no-pak", action="store_true", help="Disable reading local AmpliTube 5.pak metadata.")
+    init_cmd.add_argument("--output", help="Override output inventory.json path.")
+    init_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    inv_cmd = sub.add_parser("inventory", help="Query local gear inventory progressively.")
+    inv_sub = inv_cmd.add_subparsers(dest="inv_command", required=True)
+
+    inv_sum = inv_sub.add_parser("summary", help="Show category and authorization totals (<500B).")
+    inv_sum.add_argument("--inventory", help="Override inventory.json path.")
+    inv_sum.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    inv_search = inv_sub.add_parser("search", help="Search gear slugs without parameter dumps.")
+    inv_search.add_argument("--category", help="Filter by gear category.")
+    inv_search.add_argument("--query", help="Case-insensitive regex filter.")
+    inv_search.add_argument("--licensed-only", action="store_true", help="Restrict to authorized=true items.")
+    inv_search.add_argument("--limit", type=int, default=15, help="Max results (default 15).")
+    inv_search.add_argument("--inventory", help="Override inventory.json path.")
+    inv_search.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    inv_insp = inv_sub.add_parser("inspect", help="Inspect exact parameter schema of a single slug.")
+    inv_insp.add_argument("slug", help="Canonical gear slug.")
+    inv_insp.add_argument("--inventory", help="Override inventory.json path.")
+    inv_insp.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    new_cmd = sub.add_parser("new-preset", help="Scaffold a new preset engineering workspace.")
+    new_cmd.add_argument("dest_dir", help="Destination directory for preset workspace files.")
+    new_cmd.add_argument("--name", required=True, help="Preset name.")
+    new_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    val_cmd = sub.add_parser("validate", help="Validate blueprint or targets YAML.")
+    val_cmd.add_argument("path", help="Path to 03-at5-blueprint.yaml or 02-spec-targets.yaml.")
+    val_cmd.add_argument("--schema-only", action="store_true", help="Validate YAML schema without inventory lookup.")
+    val_cmd.add_argument("--targets", action="store_true", help="Force validation as 02-spec-targets.yaml.")
+    val_cmd.add_argument("--inventory", help="Override inventory.json path.")
+    val_cmd.add_argument("--allow-unlicensed", action="store_true", help="Allow authorized=false items.")
+    val_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    comp_cmd = sub.add_parser("compile", help="Compile a blueprint YAML into a Version='2' .at5p preset.")
+    comp_cmd.add_argument("blueprint", help="Path to 03-at5-blueprint.yaml.")
+    comp_cmd.add_argument("--out", required=True, help="Output .at5p file path.")
+    comp_cmd.add_argument("--inventory", help="Override inventory.json path.")
+    comp_cmd.add_argument("--allow-unlicensed", action="store_true", help="Allow authorized=false items.")
+    comp_cmd.add_argument("--guid", help="Optional explicit preset GUID.")
+    comp_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     return parser
 
 
@@ -28,17 +82,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning process exit code."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
-    if args.command == "info":
-        paths = resolve_paths()
-        payload = {"version": __version__, "paths": paths.to_dict()}
-        if args.json:
-            print(json.dumps(payload, indent=2))
-        else:
-            print(f"at5-forge {__version__}")
-            for key, val in paths.to_dict().items():
-                print(f"  {key}: {val}")
-        return 0
-
+    handlers = {
+        "info": handle_info,
+        "init": handle_init,
+        "inventory": handle_inventory,
+        "new-preset": handle_new_preset,
+        "validate": handle_validate,
+        "compile": handle_compile,
+    }
+    handler = handlers.get(args.command)
+    if handler is not None:
+        return handler(args)
     parser.print_help()
     return 0
 
