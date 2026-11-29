@@ -14,6 +14,7 @@ from at5_forge.cli.commands import (
     handle_new_preset,
     handle_validate,
 )
+from at5_forge.cli.daemon_cmds import handle_daemon, handle_install
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,6 +76,34 @@ def build_parser() -> argparse.ArgumentParser:
     comp_cmd.add_argument("--guid", help="Optional explicit preset GUID.")
     comp_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    inst_cmd = sub.add_parser("install", help="Compile blueprint and install to AmpliTube 5 Presets/ + Presets.db.")
+    inst_cmd.add_argument("blueprint", help="Path to 03-at5-blueprint.yaml.")
+    inst_cmd.add_argument("--out", help="Optional explicit destination .at5p path.")
+    inst_cmd.add_argument("--subfolder", default="at5-preset-forge", help="Subfolder inside Presets/ (default at5-preset-forge).")
+    inst_cmd.add_argument("--inventory", help="Override inventory.json path.")
+    inst_cmd.add_argument("--db", help="Override Presets.db path.")
+    inst_cmd.add_argument("--no-db", action="store_true", help="Skip Presets.db registration.")
+    inst_cmd.add_argument("--allow-unlicensed", action="store_true", help="Allow authorized=false items.")
+    inst_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    dae_cmd = sub.add_parser("daemon", help="Manage isolated localhost VST3/mock render daemon.")
+    dae_sub = dae_cmd.add_subparsers(dest="daemon_command", required=True)
+    dae_start = dae_sub.add_parser("start", help="Start isolated render daemon.")
+    dae_start.add_argument("--mock", action="store_true", help="Run with MockPluginEngine.")
+    dae_start.add_argument("--vst3", help="Override AmpliTube 5.vst3 path.")
+    dae_start.add_argument("--port", type=int, default=0, help="HTTP port (default ephemeral).")
+    dae_start.add_argument("--max-reloads", type=int, default=50, help="Recycle worker every N reloads.")
+    dae_start.add_argument("--state-dir", help="Override daemon state directory.")
+    dae_start.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    dae_stat = dae_sub.add_parser("status", help="Check running daemon health.")
+    dae_stat.add_argument("--state-dir", help="Override daemon state directory.")
+    dae_stat.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    dae_stop = dae_sub.add_parser("stop", help="Stop running daemon cleanly.")
+    dae_stop.add_argument("--state-dir", help="Override daemon state directory.")
+    dae_stop.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     return parser
 
 
@@ -89,6 +118,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "new-preset": handle_new_preset,
         "validate": handle_validate,
         "compile": handle_compile,
+        "install": handle_install,
+        "daemon": handle_daemon,
     }
     handler = handlers.get(args.command)
     if handler is not None:

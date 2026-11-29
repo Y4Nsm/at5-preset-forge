@@ -1,0 +1,250 @@
+"""Core guitar DSP metrics: DC guard, 8-band Parseval, Fizz-to-Bite, Bessel chug tightness, dBTP, cepstrum."""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy import signal
+
+from at5_forge.dsp.nonlinear import compute_schroeder_t15_ms
+
+
+def compute_dc_offset_dbfs(samples: np.ndarray) -> float:
+    """Return absolute DC mean offset in dBFS."""
+    x = np.asarray(samples, dtype=np.float64)
+    dc = abs(float(np.mean(x)))
+    return round(float(20.0 * np.log10(max(dc, 1e-12))), 2)
+
+
+def apply_hpf_10hz(samples: np.ndarray, sr: int) -> np.ndarray:
+    """Remove DC / sub-sonic tube asymmetry (< 10 Hz) with 2nd-order Butterworth HPF."""
+    x = np.asarray(samples, dtype=np.float64)
+    sos = signal.butter(2, 10.0 / (0.5 * sr), btype="highpass", output="sos")
+    return np.asarray(signal.sosfilt(sos, x, axis=-1), dtype=np.float64)
+
+
+def compute_8_band_parseval(
+    samples: np.ndarray,
+    sr: int,
+    *,
+    tuning_root_hz: float = 82.41,
+) -> dict[str, float]:
+    """Compute relative energy (dB vs total) across 8 contiguous Parseval bands (20 Hz..Nyquist)."""
+    x = apply_hpf_10hz(samples, sr)
+    if x.ndim == 2:
+        x = np.mean(x, axis=0)
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    freqs = np.fft.rfftfreq(len(x), 1.0 / sr)
+
+    sub_hi = 45.0 if tuning_root_hz < 65.0 else 70.0
+    nyq = 0.5 * sr
+    bands: list[tuple[str, float, float]] = [
+        ("sub_rumble", 20.0, sub_hi),
+        ("thump_fundamental", sub_hi, 160.0),
+        ("low_mid_mud", 160.0, 350.0),
+        ("body_honk", 350.0, 800.0),
+        ("mid_bark", 800.0, 2000.0),
+        ("presence_bite", 2000.0, 5200.0),
+        ("fizz_zone", 5200.0, 11000.0),
+        ("ultrasonic_air", 11000.0, min(20000.0, nyq)),
+    ]
+    total_e = float(np.sum(spec[(freqs >= 20.0) & (freqs <= min(20000.0, nyq))]))
+    total_e = max(total_e, 1e-24)
+
+    out: dict[str, float] = {}
+    for name, lo, hi in bands:
+        mask = (freqs >= lo) & (freqs < hi) if name != "ultrasonic_air" else (freqs >= lo) & (freqs <= hi)
+        band_e = float(np.sum(spec[mask]))
+        out[name] = round(float(10.0 * np.log10(max(band_e, 1e-24) / total_e)), 3)
+    return out
+
+
+def compute_fizz_and_whistle(samples: np.ndarray, sr: int) -> dict[str, float]:
+    """Compute Fizz-to-Bite ratio (dB), 2.2-9 kHz narrowband whistle prominence, and ultrasonic floor."""
+    x = apply_hpf_10hz(samples, sr)
+    if x.ndim == 2:
+        x = np.mean(x, axis=0)
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    freqs = np.fft.rfftfreq(len(x), 1.0 / sr)
+
+    e_bite = float(np.sum(spec[(freqs >= 2000.0) & (freqs <= 5000.0)]))
+    e_fizz = float(np.sum(spec[(freqs >= 5500.0) & (freqs <= 11000.0)]))
+    fizz_to_bite_db = 10.0 * np.log10(max(e_fizz, 1e-24) / max(e_bite, 1e-24))
+
+    total_e = max(float(np.sum(spec[freqs >= 20.0])), 1e-24)
+    e_ultra = float(np.sum(spec[(freqs >= 11000.0) & (freqs <= min(20000.0, 0.5 * sr))]))
+    ultrasonic_rel_db = 10.0 * np.log10(max(e_ultra, 1e-24) / total_e)
+
+    # 1/3-octave smoothed baseline for narrowband whistle detection in 2.2 - 9.0 kHz
+    db_spec = 10.0 * np.log10(np.maximum(spec, 1e-24))
+    whistle_mask = (freqs >= 2200.0) & (freqs <= min(9000.0, 0.45 * sr))
+    max_prom_db = 0.0
+    if np.any(whistle_mask):
+        idx_candidates = np.where(whistle_mask)[0]
+        step = max(1, len(idx_candidates) // 160)
+        for idx in idx_candidates[::step]:
+            fc = freqs[idx]
+            lo = fc / (2.0 ** (1.0 / 6.0))
+            hi = fc * (2.0 ** (1.0 / 6.0))
+            m = (freqs >= lo) & (freqs <= hi)
+            baseline = float(np.median(db_spec[m]))
+            prom = float(db_spec[idx] - baseline)
+            if prom > max_prom_db:
+                max_prom_db = prom
+
+    return {
+        "fizz_to_bite_db": round(float(fizz_to_bite_db), 3),
+        "whistle_prominence_db": round(float(max_prom_db), 3),
+        "ultrasonic_rel_db": round(float(ultrasonic_rel_db), 3),
+    }
+
+
+def _detect_isolated_hit_windows(mono: np.ndarray, sr: int) -> list[tuple[int, int]]:
+    win = max(1, int(0.01 * sr))
+    env = np.sqrt(np.convolve(mono ** 2, np.ones(win) / win, mode="same"))
+    peak = float(np.max(env))
+    if peak <= 1e-6:
+        return []
+    thresh = 0.15 * peak
+    min_sep = int(0.35 * sr)
+    hits: list[int] = []
+    i = 0
+    while i < len(env):
+        if env[i] >= thresh:
+            local_end = min(len(env), i + int(0.15 * sr))
+            pk = i + int(np.argmax(env[i:local_end]))
+            hits.append(pk)
+            i = pk + min_sep
+        else:
+            i += 1
+    return [(max(0, h - int(0.01 * sr)), min(len(mono), h + int(0.40 * sr))) for h in hits]
+
+
+def compute_chug_tightness(
+    samples: np.ndarray,
+    sr: int,
+    *,
+    tuning_root_hz: float = 82.41,
+    noise_floor_dbfs: float = -70.0,
+) -> dict[str, float | bool]:
+    """Compute tuning-locked Bessel Schroeder T15, Flub Ratio, Attack/Bloom, and Gate-Cliff flag."""
+    x = apply_hpf_10hz(samples, sr)
+    mono = np.mean(x, axis=0) if x.ndim == 2 else x
+
+    nyq = 0.5 * sr
+    low_lo = max(25.0, 0.85 * tuning_root_hz) / nyq
+    low_hi = min(0.45 * sr, 2.6 * tuning_root_hz) / nyq
+    mid_lo = 800.0 / nyq
+    mid_hi = min(4000.0, 0.45 * sr) / nyq
+
+    sos_low = signal.bessel(2, [low_lo, low_hi], btype="bandpass", norm="phase", output="sos")
+    sos_mid = signal.bessel(2, [mid_lo, mid_hi], btype="bandpass", norm="phase", output="sos")
+
+    windows = _detect_isolated_hit_windows(mono, sr)
+    if not windows:
+        windows = [(0, len(mono))]
+
+    taus_low: list[float] = []
+    taus_mid: list[float] = []
+    r2_vals: list[float] = []
+    bloom_vals: list[float] = []
+    max_15ms_drop = 0.0
+
+    for i0, i1 in windows:
+        seg = mono[i0:i1]
+        if len(seg) < int(0.12 * sr):
+            continue
+        low_b = signal.sosfilt(sos_low, seg)
+        mid_b = signal.sosfilt(sos_mid, seg)
+        t_low, r2_low = compute_schroeder_t15_ms(low_b, sr, noise_floor_dbfs=noise_floor_dbfs)
+        t_mid, _ = compute_schroeder_t15_ms(mid_b, sr, noise_floor_dbfs=noise_floor_dbfs)
+        taus_low.append(t_low)
+        taus_mid.append(max(t_mid, 1.0))
+        r2_vals.append(r2_low)
+
+        e_att = float(np.sum(seg[: min(len(seg), int(0.045 * sr))] ** 2))
+        s80 = min(len(seg), int(0.08 * sr))
+        s250 = min(len(seg), int(0.25 * sr))
+        e_bloom = float(np.sum(seg[s80:s250] ** 2)) if s250 > s80 else 1e-24
+        bloom_vals.append(10.0 * np.log10(max(e_att, 1e-24) / max(e_bloom, 1e-24)))
+
+        # Gate-Cliff check: 15 ms drop across active region (> 25 dB drop)
+        win_5ms = max(1, int(0.005 * sr))
+        step = max(1, int(0.003 * sr))
+        rms_curve = np.array(
+            [
+                20.0 * np.log10(max(float(np.sqrt(np.mean(seg[j : j + win_5ms] ** 2))), 1e-12))
+                for j in range(0, len(seg) - win_5ms, step)
+            ]
+        )
+        pk_env_db = float(np.max(rms_curve))
+        jump = max(1, int(round(0.015 * sr / step)))
+        for k in range(len(rms_curve) - jump):
+            if rms_curve[k] >= pk_env_db - 24.0:
+                drop = float(rms_curve[k] - rms_curve[k + jump])
+                if drop > max_15ms_drop:
+                    max_15ms_drop = drop
+
+    tau_low_ms = float(np.median(taus_low)) if taus_low else 0.0
+    tau_mid_ms = float(np.median(taus_mid)) if taus_mid else 1.0
+    min_r2 = float(min(r2_vals)) if r2_vals else 0.0
+    flub_ratio = tau_low_ms / max(tau_mid_ms, 1.0)
+    gate_cliff = (max_15ms_drop > 25.0) or (min_r2 < 0.85)
+
+    return {
+        "tau_low_ms": round(tau_low_ms, 3),
+        "tau_mid_ms": round(tau_mid_ms, 3),
+        "flub_ratio": round(flub_ratio, 3),
+        "attack_bloom_db": round(float(np.median(bloom_vals)) if bloom_vals else 0.0, 3),
+        "schroeder_r2": round(min_r2, 4),
+        "max_15ms_drop_db": round(max_15ms_drop, 2),
+        "gate_cliff_detected": bool(gate_cliff),
+    }
+
+
+def compute_true_peak_dbtp(samples: np.ndarray, sr: int) -> float:
+    """Compute 4x oversampled True Peak level in dBTP."""
+    _ = sr
+    x = np.asarray(samples, dtype=np.float64)
+    up = signal.resample_poly(x, 4, 1, axis=-1)
+    pk = float(np.max(np.abs(up)))
+    return round(float(20.0 * np.log10(max(pk, 1e-12))), 3)
+
+
+def compute_mono_correlation(audio_2ch: np.ndarray) -> float:
+    """Compute stereo Pearson correlation L vs R in [-1.0, +1.0]."""
+    x = np.asarray(audio_2ch, dtype=np.float64)
+    if x.ndim != 2 or x.shape[0] < 2:
+        return 1.0
+    l_ch = x[0] - np.mean(x[0])
+    r_ch = x[1] - np.mean(x[1])
+    denom = float(np.linalg.norm(l_ch) * np.linalg.norm(r_ch))
+    if denom <= 1e-24:
+        return 1.0
+    return round(float(np.dot(l_ch, r_ch) / denom), 4)
+
+
+def compute_cepstrum_comb_delta(
+    samples: np.ndarray,
+    sr: int,
+    *,
+    baseline_peak: float = 0.0,
+) -> dict[str, float]:
+    """Compute real cepstrum peak in 0.15-3.0 ms quefrency and delta vs single-mic baseline."""
+    x = np.asarray(samples, dtype=np.float64)
+    if x.ndim == 2:
+        x = np.mean(x, axis=0)
+    log_mag = np.log(np.abs(np.fft.rfft(x * np.hanning(len(x)))) + 1e-12)
+    ceps = np.abs(np.fft.irfft(log_mag))
+    q_ms = np.arange(len(ceps), dtype=np.float64) * 1000.0 / sr
+    mask = (q_ms >= 0.15) & (q_ms <= 3.0)
+    if not np.any(mask):
+        return {"cepstrum_peak": 0.0, "cepstrum_quefrency_ms": 0.0, "cepstrum_delta": 0.0}
+    sub_c = ceps[mask]
+    sub_q = q_ms[mask]
+    pk_idx = int(np.argmax(sub_c))
+    pk = float(sub_c[pk_idx])
+    return {
+        "cepstrum_peak": round(pk, 5),
+        "cepstrum_quefrency_ms": round(float(sub_q[pk_idx]), 4),
+        "cepstrum_delta": round(pk - baseline_peak, 5),
+    }

@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "license": "CC0-1.0",
+  "release_asset_name": "at5-di-suite-v1.0.tar.gz",
+  "audio_file": "at5_di_suite_48k_24bit.wav",
+  "sha256": null,
+  "sample_rate": 48000,
+  "channels": 1,
+  "pickup_class": "humbucker_paf",
+  "tuning_root_hz": 82.41,
+  "anchor_segment": "power_chord_sustain",
+  "anchor_peak_dbfs": -8.0,
+  "segments": [
+    {
+      "name": "silence_pre",
+      "start_s": 0.0,
+      "end_s": 1.5,
+      "purpose": "Quiescent noise floor with gate hold/release and Custom Shop demo-burst check"
+    },
+    {
+      "name": "chug_isolated",
+      "start_s": 1.5,
+      "end_s": 5.0,
+      "purpose": "4 isolated palm-mute hits spaced by 700 ms silence for Schroeder T15 & Flub Ratio"
+    },
+    {
+      "name": "chug_gallop",
+      "start_s": 5.0,
+      "end_s": 7.5,
+      "purpose": "Rapid alternate-picked 16th-note palm mutes auditing Noise Gate tracking speed"
+    },
+    {
+      "name": "power_chord_sustain",
+      "start_s": 7.5,
+      "end_s": 9.5,
+      "purpose": "2.0 s root+5th+8th sustained power chord for 8-band Parseval & 99th-pct pickup anchor"
+    },
+    {
+      "name": "open_complex_chord",
+      "start_s": 9.5,
+      "end_s": 12.0,
+      "purpose": "Em9/Cadd9 arpeggio + strum exposing IMD and low-mid mud"
+    },
+    {
+      "name": "lead_sustain_decay",
+      "start_s": 12.0,
+      "end_s": 15.5,
+      "purpose": "3.5 s single-note decay to -40 dB guarding against premature gate cutoff"
+    },
+    {
+      "name": "dynamic_touch",
+      "start_s": 15.5,
+      "end_s": 18.0,
+      "purpose": "Soft (-12 dB) vs hard (0 dB) pick attack measuring effective compression ratio CR_eff"
+    },
+    {
+      "name": "tech_probes",
+      "start_s": 18.0,
+      "end_s": 22.0,
+      "purpose": "Procedural slot placeholder (440 Hz sine, 440+550 Hz IMD, -42 dBFS Farina sweep)"
+    }
+  ]
+}

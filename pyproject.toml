@@ -90,3 +90,12 @@ no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 strict_equality = true
+
+[[tool.mypy.overrides]]
+module = [
+    "scipy.*",
+    "soundfile",
+    "pedalboard",
+    "matplotlib.*",
+]
+ignore_missing_imports = true
