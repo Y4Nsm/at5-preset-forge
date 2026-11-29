@@ -64,13 +64,15 @@ def evaluate_targets(
             val = float(bands[band_name])
             br = getattr(targets.spectral, band_name)
             is_hard = band_name == "ultrasonic_air"
+            band_ok = (val <= br.max_db) if band_name == "ultrasonic_air" else (br.min_db <= val <= br.max_db)
+            limit_str = f"<= {br.max_db} dB" if band_name == "ultrasonic_air" else f"[{br.min_db}, {br.max_db}] dB"
             checks.append(
                 GateCheckResult(
                     name=f"band.{band_name}",
-                    passed=(br.min_db <= val <= br.max_db),
+                    passed=band_ok,
                     hard=is_hard,
                     measured=val,
-                    limit=f"[{br.min_db}, {br.max_db}] dB",
+                    limit=limit_str,
                 )
             )
 

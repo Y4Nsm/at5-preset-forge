@@ -136,22 +136,12 @@ def _envelope_xcorr_offset(dry: np.ndarray, wet: np.ndarray, sr: int, max_refine
     max_lag = int(round(max_refine_ms * sr / 1000.0))
     if max_lag <= 0 or len(e_dry) <= 2 * max_lag:
         return 0
-    best_lag = 0
-    best_corr = -1.0
-    for lag in range(-max_lag, max_lag + 1):
-        if lag >= 0:
-            a = e_dry[: len(e_dry) - lag]
-            b = e_wet[lag:]
-        else:
-            a = e_dry[-lag:]
-            b = e_wet[: len(e_wet) + lag]
-        denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-        if denom > 1e-12:
-            c = float(np.dot(a, b) / denom)
-            if c > best_corr:
-                best_corr = c
-                best_lag = lag
-    return best_lag
+    corr = signal.correlate(e_wet, e_dry, mode="full", method="fft")
+    lags = signal.correlation_lags(len(e_wet), len(e_dry), mode="full")
+    mask = (lags >= -max_lag) & (lags <= max_lag)
+    sub_corr = corr[mask]
+    sub_lags = lags[mask]
+    return int(sub_lags[int(np.argmax(sub_corr))]) if len(sub_corr) else 0
 
 
 def align_rendered_audio(

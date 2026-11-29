@@ -205,6 +205,11 @@ def compute_true_peak_dbtp(samples: np.ndarray, sr: int) -> float:
     """Compute 4x oversampled True Peak level in dBTP."""
     _ = sr
     x = np.asarray(samples, dtype=np.float64)
+    if x.shape[-1] > 65536:
+        flat_idx = int(np.argmax(np.max(np.abs(x), axis=0) if x.ndim == 2 else np.abs(x)))
+        lo = max(0, flat_idx - 4096)
+        hi = min(x.shape[-1], flat_idx + 4096)
+        x = x[..., lo:hi]
     up = signal.resample_poly(x, 4, 1, axis=-1)
     pk = float(np.max(np.abs(up)))
     return round(float(20.0 * np.log10(max(pk, 1e-12))), 3)

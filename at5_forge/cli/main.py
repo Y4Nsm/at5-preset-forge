@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 
 from at5_forge import __version__
+from at5_forge.cli.calibrate_cmds import handle_auto_test, handle_profile_ref
 from at5_forge.cli.commands import (
     handle_compile,
     handle_info,
@@ -104,6 +105,28 @@ def build_parser() -> argparse.ArgumentParser:
     dae_stop.add_argument("--state-dir", help="Override daemon state directory.")
     dae_stop.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    prof_cmd = sub.add_parser("profile-ref", help="Extract advisory 1/2-oct reference guitar stem profile.")
+    prof_cmd.add_argument("audio", help="Path to reference guitar WAV/FLAC stem.")
+    prof_cmd.add_argument("--out", help="Optional output JSON path.")
+    prof_cmd.add_argument("--tuning-hz", type=float, default=82.41, help="Tuning root Hz (default 82.41).")
+    prof_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    auto_cmd = sub.add_parser("auto-test", help="Run DSP testbench and optional Dry-Core/Wet-Rig calibration.")
+    auto_cmd.add_argument("target", help="Preset workspace dir or 03-at5-blueprint.yaml path.")
+    auto_cmd.add_argument("--targets", help="Override 02-spec-targets.yaml path.")
+    auto_cmd.add_argument("--di", help="Optional user DI WAV path (default procedural synthetic suite).")
+    auto_cmd.add_argument("--manifest", help="Optional DI manifest JSON when passing --di.")
+    auto_cmd.add_argument("--ref", help="Optional reference stem WAV/FLAC for advisory comparison.")
+    auto_cmd.add_argument("--inventory", help="Override inventory.json path.")
+    auto_cmd.add_argument("--mock", action="store_true", help="Run against MockPluginEngine.")
+    auto_cmd.add_argument("--vst3", help="Override AmpliTube 5.vst3 path.")
+    auto_cmd.add_argument("--state-dir", help="Reuse running daemon state directory if active.")
+    auto_cmd.add_argument("--calibrate", action="store_true", help="Run Stages 1-3 automated calibration.")
+    auto_cmd.add_argument("--write-blueprint", action="store_true", help="Write calibrated blueprint back to YAML.")
+    auto_cmd.add_argument("--allow-unlicensed", action="store_true", help="Allow authorized=false items.")
+    auto_cmd.add_argument("--out-dir", help="Override output directory for reports and plots.")
+    auto_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     return parser
 
 
@@ -120,6 +143,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "compile": handle_compile,
         "install": handle_install,
         "daemon": handle_daemon,
+        "profile-ref": handle_profile_ref,
+        "auto-test": handle_auto_test,
     }
     handler = handlers.get(args.command)
     if handler is not None:

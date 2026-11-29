@@ -108,10 +108,24 @@ def _plucked_chord(freqs: list[float], dur_s: float, sr: int, decay_tau_s: float
     t = np.arange(n, dtype=np.float64) / sr
     sig = np.zeros(n, dtype=np.float64)
     for f0 in freqs:
-        for h, wt in ((1, 1.0), (2, 0.45), (3, 0.22), (4, 0.12), (5, 0.06)):
-            if f0 * h < 0.45 * sr:
-                sig += wt * np.sin(2.0 * np.pi * f0 * h * t) * np.exp(-t / (decay_tau_s / (1.0 + 0.2 * h)))
-    attack = min(int(0.004 * sr), n)
+        for h in range(1, 22):
+            fh = f0 * h
+            if fh >= 0.45 * sr:
+                break
+            wt = 1.0 / (h ** 1.05)
+            tau_h = decay_tau_s / (1.0 + 0.012 * h)
+            sig += wt * np.sin(2.0 * np.pi * fh * t) * np.exp(-t / tau_h)
+    # Continuous string/pick harmonic shimmer so FFT bins between harmonics reflect physical guitar decay
+    rng = np.random.default_rng(int(round(freqs[0] * 100)))
+    pink = np.cumsum(rng.standard_normal(n))
+    pink = pink - np.mean(pink)
+    pink = pink / max(float(np.max(np.abs(pink))), 1e-12)
+    sig += 0.03 * pink * np.exp(-t / max(0.05, decay_tau_s))
+    pick_len = min(n, int(0.014 * sr))
+    if pick_len > 8:
+        noise = rng.standard_normal(pick_len) * np.exp(-np.arange(pick_len) / max(1.0, 0.004 * sr))
+        sig[:pick_len] += 0.30 * noise
+    attack = min(int(0.003 * sr), n)
     if attack > 0:
         sig[:attack] *= np.linspace(0.0, 1.0, attack)
     peak = float(np.max(np.abs(sig)))
