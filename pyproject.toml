@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "at5-preset-forge"
-version = "0.1.0"
+version = "1.0.0"
 description = "Deterministic YAML-to-.at5p preset compiler, VST3 state codec, and DSP tone-engineering testbench for AmpliTube 5"
 readme = "README.md"
 license = "MIT"
@@ -19,7 +19,7 @@ keywords = [
     "preset-compiler",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
@@ -59,6 +59,7 @@ mcp = [
 
 [project.scripts]
 at5-forge = "at5_forge.cli.main:main"
+at5-forge-mcp = "at5_forge.mcp.server:main"
 
 [tool.setuptools.packages.find]
 include = ["at5_forge*"]

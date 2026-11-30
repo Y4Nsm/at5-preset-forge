@@ -37,6 +37,11 @@ jobs:
       - name: Run unit and hygiene tests (no VST3)
         run: pytest -m "not vst3" -v
 
+      - name: Build distribution packages and validate metadata
+        run: |
+          python -m build
+          twine check dist/*
+
       - name: Verify non-editable wheel install outside repo root
         shell: bash
         run: |
@@ -55,3 +60,4 @@ jobs:
           "${VENV_BIN}/at5-forge" new-preset "${RUNNER_TEMP}/wheel-smoke" --name "WheelSmoke"
           "${VENV_BIN}/at5-forge" validate "${RUNNER_TEMP}/wheel-smoke/03-at5-blueprint.yaml" --schema-only --json
           "${VENV_BIN}/at5-forge" validate "${RUNNER_TEMP}/wheel-smoke/02-spec-targets.yaml" --schema-only --json
+          "${VENV_BIN}/python" -c "from at5_forge.mcp import MCPServer, TOOL_DEFINITIONS; assert len(TOOL_DEFINITIONS) == 6; print('MCP_WHEEL_OK')"

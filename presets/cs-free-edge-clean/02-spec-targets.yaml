@@ -1,0 +1,47 @@
+schema_version: "1.0"
+preset_class: clean
+pickup_class: single_coil_vintage
+tuning_root_hz: 82.41
+max_warnings: 3
+
+spectral:
+  sub_rumble:
+    min_db: -48.0
+    max_db: -18.0
+  thump_fundamental:
+    min_db: -18.0
+    max_db: -4.0
+  low_mid_mud:
+    min_db: -18.0
+    max_db: -5.0
+  body_honk:
+    min_db: -14.0
+    max_db: -3.0
+  mid_bark:
+    min_db: -12.0
+    max_db: -2.0
+  presence_bite:
+    min_db: -15.0
+    max_db: -4.0
+  fizz_zone:
+    min_db: -38.0
+    max_db: -12.0
+  ultrasonic_air:
+    min_db: -90.0
+    max_db: -32.0
+
+dry_core:
+  fizz_to_bite_max_db: -6.0
+  whistle_prominence_max_db: 6.0
+  flub_ratio_max: 1.45
+  cr_eff_min: 1.0
+  cr_eff_max: 3.5
+  silence_floor_max_dbfs: -55.0
+  gate_cliff_max_drop_db_15ms: 25.0
+  schroeder_r2_min: 0.85
+
+wet_rig:
+  mono_correlation_min: -0.15
+  true_peak_max_dbtp: -1.0
+  drr_min_db: 2.0
+  drr_max_db: 30.0
