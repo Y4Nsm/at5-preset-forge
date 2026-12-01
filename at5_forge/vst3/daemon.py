@@ -131,6 +131,7 @@ class DaemonServer:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port = port
+        self._stop_lock = threading.Lock()
 
     @property
     def port(self) -> int:
@@ -182,7 +183,14 @@ class DaemonServer:
                     self._send_json(401, {"ok": False, "error": "Unauthorized"})
                     return
                 length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                try:
+                    raw_body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                    if not isinstance(raw_body, dict):
+                        raise ValueError("JSON body must be an object")
+                except (json.JSONDecodeError, ValueError) as exc:
+                    self._send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
+                    return
+                body = raw_body
                 if self.path == "/render":
                     body["cmd"] = "render"
                     self._send_json(200, server._worker.request(body))
@@ -207,16 +215,20 @@ class DaemonServer:
         return self.info
 
     def stop(self) -> None:
-        if self._httpd is not None:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-            self._httpd = None
-        if self._thread is not None:
-            self._thread.join(timeout=3.0)
-            self._thread = None
-        self._worker.close()
-        if self.state_dir is not None:
-            (self.state_dir / "daemon.json").unlink(missing_ok=True)
+        with self._stop_lock:
+            if self._httpd is not None:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+                self._httpd = None
+            if self._thread is not None:
+                self._thread.join(timeout=3.0)
+                self._thread = None
+            self._worker.close()
+            if self.state_dir is not None:
+                try:
+                    (self.state_dir / "daemon.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def client(self) -> DaemonClient:
         return DaemonClient(host=self.host, port=self.port, token=self.token)

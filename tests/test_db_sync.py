@@ -83,3 +83,14 @@ def test_install_preset_upsert_idempotent_and_handles_lock_gracefully(tmp_path: 
     finally:
         lock_con.rollback()
         lock_con.close()
+
+    # Missing Presets.db returns warning cleanly; None skips DB; corrupt schema rolls back cleanly
+    res_missing = install_preset_to_amplitube(xml2, dest, presets_db_path=tmp_path / "nonexistent.db")
+    assert res_missing.db_updated is False and res_missing.warning is not None
+    res_none = install_preset_to_amplitube(xml2, dest, presets_db_path=None)
+    assert res_none.db_path is None and res_none.db_updated is False
+
+    bad_db = tmp_path / "BadSchema.db"
+    sqlite3.connect(bad_db).close()
+    res_bad = install_preset_to_amplitube(xml2, dest, presets_db_path=bad_db)
+    assert res_bad.db_updated is False and res_bad.warning is not None

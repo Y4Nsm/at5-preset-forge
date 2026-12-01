@@ -142,3 +142,34 @@ def test_validator_catches_typos_unlicensed_and_di_warning(tmp_path: Path) -> No
     assert param_err.did_you_mean[0] == "PealReduction"
     assert "at5-forge inventory inspect limiter-rack --json" == param_err.hint
     assert any(w.code == "DI_UNMUTED" for w in res.warnings)
+
+
+def test_validator_catches_category_mismatch_oob_params_and_invalid_bindings(tmp_path: Path) -> None:
+    scaffold_preset_workspace(tmp_path / "ws", "ChecksEdge")
+    bp = load_blueprint_yaml(tmp_path / "ws" / "03-at5-blueprint.yaml")
+    inv = _make_sample_inventory(authorized_amp=True)
+
+    d = bp.model_dump()
+    # Out-of-range amp param + unknown slug + category mismatch + invalid knob bindings
+    d["rig"]["amp"]["params"]["PreAmp_JCM800AT4"] = 99.0
+    d["rig"]["stomp_pre"] = [
+        {"model": "brit-8000", "params": {}},  # amp slug inside stomp container!
+        {"model": "missing-gear-slug", "params": {}},
+        {"model": "custom-rack", "guid_override": "00000000-0000-0000-0000-000000000999", "params": {}},
+    ]
+    d["knob_bindings"]["amp_bass_param"] = "NonExistentBass"
+    d["knob_bindings"]["pre_drive_slot_index"] = 0
+    d["knob_bindings"]["pre_drive_param"] = "NonExistentDrive"
+    d["knob_bindings"]["gate_slot_index"] = 5
+
+    res = validate_blueprint(PresetBlueprint.model_validate(d), inv)
+    assert res.ok is False
+    codes = {e.code for e in res.errors}
+    assert {"CATEGORY_MISMATCH", "UNKNOWN_GEAR_SLUG", "INVALID_KNOB_BINDING", "INVALID_KNOB_SLOT"} <= codes
+    assert any(w.code == "PARAM_OUT_OF_OBSERVED_RANGE" for w in res.warnings)
+
+    # Also trigger INVALID_KNOB_BINDING on a valid stomp slot
+    d2 = bp.model_dump()
+    d2["knob_bindings"]["pre_drive_param"] = "WrongDriveKey"
+    res2 = validate_blueprint(PresetBlueprint.model_validate(d2), inv)
+    assert any(e.code == "INVALID_KNOB_BINDING" for e in res2.errors)

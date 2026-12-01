@@ -18,7 +18,13 @@ from at5_forge.dsp.metrics import (
     compute_mono_correlation,
     compute_true_peak_dbtp,
 )
-from at5_forge.dsp.nonlinear import compute_cr_eff, compute_imd, compute_thd_and_even_odd
+from at5_forge.dsp.nonlinear import (
+    compute_cr_eff,
+    compute_imd,
+    compute_schroeder_t15_ms,
+    compute_thd_and_even_odd,
+    compute_wiener_flatness,
+)
 from at5_forge.dsp.probes import (
     extract_farina_ir_and_mag,
     generate_farina_sweep,
@@ -127,6 +133,18 @@ def test_nonlinear_metrics_cepstrum_and_reports(tmp_path: Path) -> None:
     soft_out = engine(np.stack([soft_in, soft_in], axis=0), sr, reset=True)[0]
     hard_out = engine(np.stack([hard_in, hard_in], axis=0), sr, reset=True)[0]
     assert compute_cr_eff(soft_in, hard_in, soft_out, hard_out) > 1.2
+
+    # Direct nonlinear.py edge checks (flatness, schroeder short/zero, compressed CR_eff)
+    assert compute_wiener_flatness(np.zeros(8, dtype=np.float32), sr) == 0.0
+    assert compute_wiener_flatness(np.zeros(1024, dtype=np.float32), sr) == 0.0
+    assert compute_wiener_flatness(sine, sr) < 0.2
+    assert compute_wiener_flatness(np.random.default_rng(9).standard_normal(4096).astype(np.float32), sr) > 0.4
+    assert compute_schroeder_t15_ms(np.zeros(4), sr) == (0.0, 0.0)
+    assert compute_schroeder_t15_ms(np.zeros(256), sr) == (0.0, 0.0)
+    imp = np.zeros(256, dtype=np.float64)
+    imp[10] = 1.0
+    assert compute_schroeder_t15_ms(imp, sr)[1] <= 0.5
+    assert compute_cr_eff(soft_in, hard_in, np.ones(100) * 0.1, np.ones(100) * 0.1) >= 1.0
 
     # Comb cepstrum relative delta
     noise = np.random.default_rng(5).standard_normal(sr // 2).astype(np.float64) * 0.1

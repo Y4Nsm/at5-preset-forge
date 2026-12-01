@@ -77,9 +77,35 @@ def test_daemon_auth_render_cache_canary_reflect_and_recycle(tmp_path: Path) -> 
         refl = client.reflect(xml_ok, preset_name="ReflectTone")
         assert refl["ok"] is True
         assert "AmpA" in refl["reflected"]
+
+        # Error endpoints (404 / 400 / shutdown)
+        req404 = Request(f"http://{info.host}:{info.port}/nope", headers={"X-Forge-Token": info.token}, method="GET")
+        with pytest.raises(HTTPError) as e404:
+            urlopen(req404, timeout=5.0)
+        assert e404.value.code == 404
+
+        req400 = Request(
+            f"http://{info.host}:{info.port}/render",
+            data=b"{not-json",
+            headers={"X-Forge-Token": info.token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as e400:
+            urlopen(req400, timeout=5.0)
+        assert e400.value.code == 400
+        # Also exercise client.shutdown() cleanly
+        assert client.shutdown()["ok"] is True
+        assert e400.value.code == 400
     finally:
         t0 = time.perf_counter()
         srv.stop()
         elapsed = time.perf_counter() - t0
         assert elapsed < 3.0
         assert not (state_dir / "daemon.json").exists()
+
+    with pytest.raises(ValueError, match="vst3_path"):
+        DaemonServer(backend="vst3", vst3_path=None)
+    unstarted = DaemonServer(backend="mock")
+    with pytest.raises(RuntimeError, match="not started"):
+        _ = unstarted.port
+    unstarted.stop()

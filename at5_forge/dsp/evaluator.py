@@ -162,14 +162,13 @@ def evaluate_preset_via_daemon(
     """Compile blueprint, render DI suite (+ optional tech probes), align, and evaluate TargetsSpec."""
     bp_eff = bypass_wet_slots(blueprint) if dry_bypass_wet else blueprint
     xml_text = compile_blueprint_to_xml(bp_eff, inventory, allow_unlicensed=allow_unlicensed)
-    rendered, _ = client.render_array(
+    rendered, meta = client.render_array(
         xml_text,
         di_audio,
         di_sr,
         preset_name=bp_eff.meta.name,
     )
-    health = client.health()
-    reported_lat = int(health.get("reported_latency_samples", 7))
+    reported_lat = int(meta.get("reported_latency_samples", 7))
     aligned, _ = align_rendered_audio(
         di_audio,
         rendered,

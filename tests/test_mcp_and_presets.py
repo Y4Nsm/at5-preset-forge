@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sqlite3
 import subprocess
@@ -17,7 +18,7 @@ from at5_forge.inventory.models import save_inventory_atomic
 from at5_forge.ir.blueprint import load_blueprint_yaml
 from at5_forge.ir.targets import load_targets_yaml
 from at5_forge.ir.validator import validate_blueprint
-from at5_forge.mcp import TOOL_DEFINITIONS, MCPServer
+from at5_forge.mcp import TOOL_DEFINITIONS, MCPServer, serve_stdio
 from tests.test_ir_and_validator import _make_sample_inventory
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -171,3 +172,38 @@ def test_mcp_stdio_subprocess_roundtrip() -> None:
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["version"] == __version__
     assert len(lines[1]["result"]["tools"]) == 6
+
+
+def test_mcp_content_length_framing_errors_and_tool_edge_cases(tmp_path: Path) -> None:
+    msg1 = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    framed = (
+        f"Content-Length: {len(msg1.encode('utf-8'))}\r\n\r\n{msg1}\n"
+        f"{json.dumps({'jsonrpc': '2.0', 'method': 'notifications/cancelled'})}\n"
+        f"{json.dumps({'jsonrpc': '2.0', 'method': 'ping'})}\n"
+        f"{json.dumps({'jsonrpc': '2.0', 'method': 'unknown/notif'})}\n"
+        "{bad_json\n"
+        "[1, 2, 3]\n"
+    )
+    out_buf = io.StringIO()
+    assert serve_stdio(io.StringIO(framed), out_buf) == 0
+    raw = out_buf.getvalue()
+    assert "Content-Length:" in raw and "-32700" in raw and "-32600" in raw
+
+    srv = MCPServer()
+    inv_path = tmp_path / "inv.json"
+    save_inventory_atomic(inv_path, _make_sample_inventory(authorized_amp=True))
+    ws = tmp_path / "ws"
+    _, _ = _call_tool(srv, 10, "at5_new_preset", {"dest_dir": str(ws), "name": "ErrTone"})
+
+    for name, args in [
+        ("at5_inventory_query", {"mode": "summary", "inventory_path": str(tmp_path / "missing.json")}),
+        ("at5_inventory_query", {"mode": "bad_mode", "inventory_path": str(inv_path)}),
+        ("at5_inventory_query", {"mode": "inspect", "inventory_path": str(inv_path)}),
+        ("at5_validate", {"path": str(tmp_path / "missing.yaml")}),
+        ("at5_compile_or_install", {"blueprint_path": str(ws / "03-at5-blueprint.yaml"), "inventory_path": str(inv_path)}),
+    ]:
+        _, is_err = _call_tool(srv, 11, name, args)
+        assert is_err is True
+
+    targets_res, err_t = _call_tool(srv, 12, "at5_validate", {"path": str(ws / "02-spec-targets.yaml")})
+    assert not err_t and targets_res["kind"] == "targets"

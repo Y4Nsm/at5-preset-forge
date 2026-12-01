@@ -129,19 +129,35 @@ def anchor_di_by_pickup(
 
 
 def _envelope_xcorr_offset(dry: np.ndarray, wet: np.ndarray, sr: int, max_refine_ms: float) -> int:
-    win = max(1, int(0.005 * sr))
-    kernel = np.ones(win, dtype=np.float64) / win
-    e_dry = np.convolve(np.abs(dry), kernel, mode="same")
-    e_wet = np.convolve(np.abs(wet), kernel, mode="same")
     max_lag = int(round(max_refine_ms * sr / 1000.0))
-    if max_lag <= 0 or len(e_dry) <= 2 * max_lag:
+    if max_lag <= 0 or len(dry) <= 2 * max_lag:
         return 0
-    corr = signal.correlate(e_wet, e_dry, mode="full", method="fft")
-    lags = signal.correlation_lags(len(e_wet), len(e_dry), mode="full")
-    mask = (lags >= -max_lag) & (lags <= max_lag)
+    decim = 8 if sr >= 24000 else 4
+    win_d = max(1, int(0.005 * sr / decim))
+    kernel_d = np.ones(win_d, dtype=np.float64) / win_d
+    e_dry_c = np.convolve(np.abs(dry[::decim]), kernel_d, mode="same")
+    e_wet_c = np.convolve(np.abs(wet[::decim]), kernel_d, mode="same")
+    max_lag_c = max(1, (max_lag + decim - 1) // decim)
+    corr = signal.correlate(e_wet_c, e_dry_c, mode="full", method="fft")
+    lags = signal.correlation_lags(len(e_wet_c), len(e_dry_c), mode="full")
+    mask = (lags >= -max_lag_c) & (lags <= max_lag_c)
     sub_corr = corr[mask]
-    sub_lags = lags[mask]
-    return int(sub_lags[int(np.argmax(sub_corr))]) if len(sub_corr) else 0
+    coarse = int(lags[mask][int(np.argmax(sub_corr))]) * decim if len(sub_corr) else 0
+
+    best_lag = max(-max_lag, min(max_lag, coarse))
+    best_dot = -1.0
+    sub_step = 4
+    ed = np.abs(dry)
+    ew = np.abs(wet)
+    for lag in range(max(-max_lag, coarse - decim), min(max_lag, coarse + decim) + 1):
+        a = ed[: len(ed) - lag : sub_step] if lag >= 0 else ed[-lag::sub_step]
+        b = ew[lag::sub_step] if lag >= 0 else ew[: len(ew) + lag : sub_step]
+        m = min(len(a), len(b))
+        d = float(np.dot(a[:m], b[:m])) if m else -1.0
+        if d > best_dot:
+            best_dot = d
+            best_lag = lag
+    return best_lag
 
 
 def align_rendered_audio(

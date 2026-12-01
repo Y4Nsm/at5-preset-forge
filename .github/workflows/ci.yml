@@ -34,8 +34,8 @@ jobs:
       - name: Type-check with mypy
         run: mypy at5_forge
 
-      - name: Run unit and hygiene tests (no VST3)
-        run: pytest -m "not vst3" -v
+      - name: Run unit and hygiene tests with coverage gate (no VST3)
+        run: pytest -m "not vst3" --cov=at5_forge --cov-report=term-missing --cov-fail-under=90 -v
 
       - name: Build distribution packages and validate metadata
         run: |
