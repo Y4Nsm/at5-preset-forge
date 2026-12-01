@@ -74,48 +74,101 @@ def _resolve_workspace_files(
     return bp_path, targets, out_dir, log_path
 
 
-def _load_di_for_run(
-    di_override: str | None,
-    manifest_override: str | None,
-    targets: TargetsSpec,
-) -> tuple[np.ndarray, int, dict[str, tuple[float, float]], float]:
-    if not di_override:
-        raw_di, segments = generate_synthetic_di_suite(sr=48000, tuning_root_hz=targets.tuning_root_hz)
-        fallback_manifest = DIManifest(
-            sample_rate=48000,
-            pickup_class=targets.pickup_class,
-            tuning_root_hz=targets.tuning_root_hz,
-            segments=[DISegment(name=k, start_s=v[0], end_s=v[1]) for k, v in segments.items()],
-        )
-        anchored, trim_db = anchor_di_by_pickup(raw_di, 48000, fallback_manifest, pickup_class=targets.pickup_class)
-        return anchored, 48000, segments, trim_db
+def _default_di_manifest(di_dir: Path | None = None) -> DIManifest:
+    """Resolve packaged/downloaded 8-segment DI manifest or construct canonical layout."""
+    candidates = [
+        Path.cwd() / "di-suite" / "di-manifest.json",
+        Path(__file__).resolve().parents[2] / "di-suite" / "di-manifest.json",
+    ]
+    if di_dir is not None:
+        candidates.insert(0, di_dir / "di-manifest.json")
+    for cand in candidates:
+        if cand.is_file():
+            return load_di_manifest(cand)
+    return DIManifest(
+        schema_version="1.0",
+        license="MIT",
+        sample_rate=48000,
+        pickup_class="humbucker_paf",
+        tuning_root_hz=82.41,
+        anchor_segment="power_chord_sustain",
+        segments=[
+            DISegment(name="silence_pre", start_s=0.0, end_s=1.5),
+            DISegment(name="chug_isolated", start_s=1.5, end_s=5.0),
+            DISegment(name="chug_gallop", start_s=5.0, end_s=7.5),
+            DISegment(name="power_chord_sustain", start_s=7.5, end_s=9.5),
+            DISegment(name="open_complex_chord", start_s=9.5, end_s=12.0),
+            DISegment(name="lead_sustain_decay", start_s=12.0, end_s=15.5),
+            DISegment(name="dynamic_touch", start_s=15.5, end_s=18.0),
+            DISegment(name="tech_probes", start_s=18.0, end_s=22.0),
+        ],
+    )
 
-    di_path = Path(di_override)
+
+def _resolve_local_di_path() -> Path | None:
+    cand = resolve_paths().data_dir / "di-suite" / "at5_di_suite_48k_24bit.wav"
+    return cand if cand.is_file() else None
+
+
+def _describe_di_source(di_override: str | None, *, prefer_local_di: bool) -> str:
+    if di_override:
+        return "user_di"
+    if prefer_local_di and _resolve_local_di_path() is not None:
+        return "local_suite"
+    return "synthetic_fallback"
+
+
+def _load_mono_di_wav(di_path: Path) -> tuple[np.ndarray, int]:
     data_nf, sr = sf.read(str(di_path), dtype="float32", always_2d=True)
     mono: np.ndarray = np.asarray(
         np.mean(data_nf, axis=1, dtype=np.float64) if data_nf.shape[1] > 1 else data_nf[:, 0],
         dtype=np.float64,
     )
-    dur_s = len(mono) / sr
-    if manifest_override:
-        manifest = load_di_manifest(Path(manifest_override))
-        _ = validate_user_di(mono, int(sr), manifest)
-    else:
-        manifest = DIManifest(
-            sample_rate=int(sr),
-            pickup_class=targets.pickup_class,
-            tuning_root_hz=targets.tuning_root_hz,
-            anchor_segment="power_chord_sustain",
-            segments=[
-                DISegment(name="silence_pre", start_s=0.0, end_s=min(1.5, 0.08 * dur_s)),
-                DISegment(name="chug_isolated", start_s=min(1.5, 0.08 * dur_s), end_s=min(5.0, 0.30 * dur_s)),
-                DISegment(name="power_chord_sustain", start_s=min(5.0, 0.30 * dur_s), end_s=min(7.5, 0.50 * dur_s)),
-                DISegment(name="lead_sustain_decay", start_s=min(7.5, 0.50 * dur_s), end_s=min(11.0, 0.75 * dur_s)),
-                DISegment(name="dynamic_touch", start_s=min(11.0, 0.75 * dur_s), end_s=dur_s),
-            ],
-        )
-    anchored, trim_db = anchor_di_by_pickup(mono, int(sr), manifest, pickup_class=targets.pickup_class)
-    return anchored, int(sr), manifest.segment_map(), trim_db
+    return mono, int(sr)
+
+
+def _load_di_for_run(
+    di_override: str | None,
+    manifest_override: str | None,
+    targets: TargetsSpec,
+    *,
+    prefer_local_di: bool = True,
+) -> tuple[np.ndarray, int, dict[str, tuple[float, float]], float]:
+    if di_override:
+        di_path = Path(di_override)
+        mono, sr = _load_mono_di_wav(di_path)
+        dur_s = len(mono) / sr
+        if manifest_override:
+            manifest = load_di_manifest(Path(manifest_override))
+        else:
+            manifest = DIManifest(
+                sample_rate=sr,
+                pickup_class=targets.pickup_class,
+                tuning_root_hz=targets.tuning_root_hz,
+                anchor_segment="power_chord_sustain",
+                segments=[DISegment(name="power_chord_sustain", start_s=0.0, end_s=dur_s)],
+            )
+        _ = validate_user_di(mono, sr, manifest)
+        anchored, trim_db = anchor_di_by_pickup(mono, sr, manifest, pickup_class=targets.pickup_class)
+        return anchored, sr, manifest.segment_map(), trim_db
+
+    local_di = _resolve_local_di_path() if prefer_local_di else None
+    if local_di is not None:
+        mono, sr = _load_mono_di_wav(local_di)
+        manifest = _default_di_manifest(local_di.parent)
+        _ = validate_user_di(mono, sr, manifest)
+        anchored, trim_db = anchor_di_by_pickup(mono, sr, manifest, pickup_class=targets.pickup_class)
+        return anchored, sr, manifest.segment_map(), trim_db
+
+    raw_di, segments = generate_synthetic_di_suite(sr=48000, tuning_root_hz=targets.tuning_root_hz)
+    fallback_manifest = DIManifest(
+        sample_rate=48000,
+        pickup_class=targets.pickup_class,
+        tuning_root_hz=targets.tuning_root_hz,
+        segments=[DISegment(name=k, start_s=v[0], end_s=v[1]) for k, v in segments.items()],
+    )
+    anchored, trim_db = anchor_di_by_pickup(raw_di, 48000, fallback_manifest, pickup_class=targets.pickup_class)
+    return anchored, 48000, segments, trim_db
 
 
 def handle_auto_test(args: argparse.Namespace) -> int:
@@ -136,7 +189,11 @@ def handle_auto_test(args: argparse.Namespace) -> int:
     bp_path, targets, out_dir, log_path = _resolve_workspace_files(target, args.targets, args.out_dir)
     blueprint = load_blueprint_yaml(bp_path)
     inventory = load_inventory(inv_path)
-    di_audio, di_sr, di_segments, trim_db = _load_di_for_run(args.di, args.manifest, targets)
+    prefer_local = not bool(args.mock)
+    di_source = _describe_di_source(args.di, prefer_local_di=prefer_local)
+    di_audio, di_sr, di_segments, trim_db = _load_di_for_run(
+        args.di, args.manifest, targets, prefer_local_di=prefer_local
+    )
     ref_prof = profile_reference_file(Path(args.ref), tuning_root_hz=targets.tuning_root_hz) if args.ref else None
 
     state_dir = Path(args.state_dir) if args.state_dir else paths.daemon_state_dir
@@ -179,6 +236,7 @@ def handle_auto_test(args: argparse.Namespace) -> int:
         "ok": res.passed,
         "preset_name": res.preset_name,
         "calibrated": res.calibrated,
+        "di_source": di_source,
         "di_anchor_trim_db": trim_db,
         "hard_failures": res.hard_failures,
         "warnings": res.warnings,

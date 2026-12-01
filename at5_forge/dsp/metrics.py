@@ -74,18 +74,18 @@ def compute_fizz_and_whistle(samples: np.ndarray, sr: int) -> dict[str, float]:
     e_ultra = float(np.sum(spec[(freqs >= 11000.0) & (freqs <= min(20000.0, 0.5 * sr))]))
     ultrasonic_rel_db = 10.0 * np.log10(max(e_ultra, 1e-24) / total_e)
 
-    # 1/3-octave smoothed baseline for narrowband whistle detection in 2.2 - 9.0 kHz
-    db_spec = 10.0 * np.log10(np.maximum(spec, 1e-24))
-    whistle_mask = (freqs >= 2200.0) & (freqs <= min(9000.0, 0.45 * sr))
+    # Welch-smoothed PSD with 1/3-octave median baseline prevents sustained note harmonics from mimicking cab whistles
+    nperseg = min(len(x), 1024)
+    w_freqs, w_psd = signal.welch(x, fs=sr, nperseg=nperseg, noverlap=nperseg // 2)
+    db_spec = 10.0 * np.log10(np.maximum(w_psd, 1e-24))
+    whistle_mask = (w_freqs >= 2200.0) & (w_freqs <= min(9000.0, 0.45 * sr))
     max_prom_db = 0.0
     if np.any(whistle_mask):
-        idx_candidates = np.where(whistle_mask)[0]
-        step = max(1, len(idx_candidates) // 160)
-        for idx in idx_candidates[::step]:
-            fc = freqs[idx]
+        for idx in np.where(whistle_mask)[0]:
+            fc = w_freqs[idx]
             lo = fc / (2.0 ** (1.0 / 6.0))
             hi = fc * (2.0 ** (1.0 / 6.0))
-            m = (freqs >= lo) & (freqs <= hi)
+            m = (w_freqs >= lo) & (w_freqs <= hi)
             baseline = float(np.median(db_spec[m]))
             prom = float(db_spec[idx] - baseline)
             if prom > max_prom_db:

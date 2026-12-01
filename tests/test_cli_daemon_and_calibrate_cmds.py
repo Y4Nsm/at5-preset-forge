@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from at5_forge.cli.main import main as cli_main
@@ -155,17 +156,20 @@ def test_cli_auto_test_di_manifest_reuse_daemon_and_errors(tmp_path: Path, capsy
         out1 = capsys.readouterr().out  # type: ignore[attr-defined]
         assert rc1 in (0, 1) and "auto-test" in out1 and (tmp_path / "out1" / "test-report.json").is_file()
 
-        # Without --manifest exercises automatic segment splitting
+        # Without --manifest exercises continuous musical stem mode
         rc2 = cli_main([
             "auto-test", str(ws),
             "--inventory", str(inv_path),
             "--di", str(di_wav),
+            "--calibrate",
             "--state-dir", str(state_dir),
             "--out-dir", str(tmp_path / "out2"),
             "--json",
         ])
         p2 = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
-        assert rc2 in (0, 1) and p2["preset_name"] == "AutoCli"
+        assert rc2 in (0, 1) and p2["preset_name"] == "AutoCli" and p2["di_source"] == "user_di"
+        rep2 = json.loads((tmp_path / "out2" / "test-report.json").read_text(encoding="utf-8"))
+        assert "schroeder_r2" not in rep2["metrics"] and "cr_eff" not in rep2["metrics"]
     finally:
         srv.stop()
 
@@ -202,3 +206,37 @@ def test_cli_commands_error_paths_and_plain_outputs(tmp_path: Path, capsys: obje
     # Compile error path (missing inventory -> 1)
     assert cli_main(["compile", str(ws / "03-at5-blueprint.yaml"), "--out", str(tmp_path / "o.at5p"), "--inventory", str(tmp_path / "missing.json")]) == 1
     _ = capsys.readouterr()  # type: ignore[attr-defined]
+
+
+def test_load_di_for_run_prefers_downloaded_suite_and_falls_back_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from at5_forge.cli.calibrate_cmds import _default_di_manifest, _describe_di_source, _load_di_for_run
+    from at5_forge.dsp.probes import generate_synthetic_di_suite
+    from at5_forge.ir.targets import TargetsSpec
+
+    data_dir = tmp_path / "at5data"
+    suite_dir = data_dir / "di-suite"
+    suite_dir.mkdir(parents=True)
+    monkeypatch.setenv("AT5_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AT5_CACHE_DIR", str(tmp_path / "at5cache"))
+
+    # Missing suite -> synthetic_fallback
+    tg = TargetsSpec()
+    assert _describe_di_source(None, prefer_local_di=True) == "synthetic_fallback"
+    _, _, segs_syn, _ = _load_di_for_run(None, None, tg, prefer_local_di=False)
+    assert "chug_isolated" in segs_syn and "power_chord_sustain" in segs_syn
+
+    # Create valid 22s WAV inside AT5_DATA_DIR/di-suite/at5_di_suite_48k_24bit.wav
+    syn, _ = generate_synthetic_di_suite(sr=48000, tuning_root_hz=82.41)
+    suite_wav = suite_dir / "at5_di_suite_48k_24bit.wav"
+    sf.write(str(suite_wav), syn, 48000, subtype="PCM_24")
+
+    assert _describe_di_source(None, prefer_local_di=True) == "local_suite"
+    _, sr_local, segs_local, _ = _load_di_for_run(None, None, tg, prefer_local_di=True)
+    assert sr_local == 48000 and len(segs_local) == 8
+
+    # Built-in manifest fallback when neither di_dir nor cwd holds di-suite/di-manifest.json
+    monkeypatch.chdir(tmp_path)
+    man_fallback = _default_di_manifest(tmp_path / "empty_di")
+    assert len(man_fallback.segments) == 8 and man_fallback.license == "MIT"

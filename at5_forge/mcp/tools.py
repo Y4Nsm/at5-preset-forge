@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from at5_forge.calibrate.runner import run_calibration_pipeline
-from at5_forge.cli.calibrate_cmds import _load_di_for_run, _resolve_workspace_files
+from at5_forge.cli.calibrate_cmds import _describe_di_source, _load_di_for_run, _resolve_workspace_files
 from at5_forge.compiler.compile_at5p import compile_blueprint_to_file, compile_blueprint_to_xml
 from at5_forge.dsp.profile_ref import profile_reference_file
 from at5_forge.inventory.models import GearCategory, InventoryDocument, load_inventory
@@ -204,11 +204,15 @@ def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
         args.get("out_dir"),
     )
     bp = load_blueprint_yaml(bp_path)
-    di_audio, di_sr, di_segs, trim_db = _load_di_for_run(args.get("di_path"), args.get("manifest_path"), targets)
+    use_mock = bool(args.get("mock", False))
+    prefer_local = not use_mock
+    di_source = _describe_di_source(args.get("di_path"), prefer_local_di=prefer_local)
+    di_audio, di_sr, di_segs, trim_db = _load_di_for_run(
+        args.get("di_path"), args.get("manifest_path"), targets, prefer_local_di=prefer_local
+    )
     ref_prof = profile_reference_file(Path(str(args["ref_path"])), tuning_root_hz=targets.tuning_root_hz) if args.get("ref_path") else None
 
     state_dir = Path(str(args["state_dir"])) if args.get("state_dir") else paths.daemon_state_dir
-    use_mock = bool(args.get("mock", False))
     ephemeral: DaemonServer | None = None
     if (state_dir / "daemon.json").is_file() and not use_mock and not args.get("vst3_path"):
         client = DaemonClient.from_state_dir(state_dir)
@@ -234,6 +238,7 @@ def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": res.passed,
         "preset_name": res.preset_name,
+        "di_source": di_source,
         "di_anchor_trim_db": trim_db,
         "hard_failures": res.hard_failures,
         "warnings": res.warnings,

@@ -86,10 +86,18 @@ def test_fizz_whistle_and_bypassed_cab_ultrasonic_alert(tmp_path: Path, syntheti
     bands_bypass = compute_8_band_parseval(out_bypass, sr)
     assert bands_bypass["ultrasonic_air"] > -32.0
 
-    # Whistle prominence check on pure 4 kHz resonance
+    # Whistle prominence check on pure 4 kHz resonance vs clean harmonic chord
     sig = 0.05 * np.random.default_rng(1).standard_normal(sr) + 0.4 * np.sin(2.0 * np.pi * 4200.0 * t)
     fw = compute_fizz_and_whistle(sig, sr)
     assert fw["whistle_prominence_db"] > 6.0
+
+    # Smooth shaped broadband spectrum + musical notes should not false-trigger cab whistle
+    rng_w = np.random.default_rng(9)
+    sos_cab = signal.butter(2, [120.0 / (0.5 * sr), 4200.0 / (0.5 * sr)], btype="bandpass", output="sos")
+    broad = signal.sosfilt(sos_cab, rng_w.standard_normal(sr)) * 0.25
+    chord = broad + 0.04 * np.sin(2.0 * np.pi * 110.0 * t) + 0.03 * np.sin(2.0 * np.pi * 220.0 * t)
+    fw_clean = compute_fizz_and_whistle(chord, sr)
+    assert fw_clean["whistle_prominence_db"] <= 6.0
 
 
 def test_bessel_schroeder_gate_cliff_detector_triggers_on_hard_gate() -> None:

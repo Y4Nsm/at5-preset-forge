@@ -176,49 +176,54 @@ def evaluate_preset_via_daemon(
         reported_latency_samples=reported_lat,
     )
 
-    sil_seg = extract_segment(aligned, di_sr, di_segments["silence_pre"])
-    sil_mono = np.mean(sil_seg, axis=0) if sil_seg.ndim == 2 else sil_seg
-    sil_tail = sil_mono[len(sil_mono) // 2 :]
-    silence_floor_dbfs = round(
-        float(20.0 * np.log10(max(float(np.sqrt(np.mean(sil_tail ** 2))), 1e-12))),
-        2,
-    )
-
-    pc_seg = extract_segment(aligned, di_sr, di_segments["power_chord_sustain"])
-    chug_seg = extract_segment(aligned, di_sr, di_segments["chug_isolated"])
-    lead_seg = extract_segment(aligned, di_sr, di_segments["lead_sustain_decay"])
-    dyn_wet = extract_segment(aligned, di_sr, di_segments["dynamic_touch"])
-    dyn_dry = extract_segment(di_audio, di_sr, di_segments["dynamic_touch"])
+    pc_seg = extract_segment(aligned, di_sr, di_segments["power_chord_sustain"]) if "power_chord_sustain" in di_segments else aligned
 
     bands_db = compute_8_band_parseval(pc_seg, di_sr, tuning_root_hz=targets.tuning_root_hz)
     fizz_info = compute_fizz_and_whistle(pc_seg, di_sr)
-    chug_info = compute_chug_tightness(
-        chug_seg,
-        di_sr,
-        tuning_root_hz=targets.tuning_root_hz,
-        noise_floor_dbfs=min(-55.0, silence_floor_dbfs),
-    )
-
-    mid_d = dyn_dry.shape[-1] // 2
-    mid_w = dyn_wet.shape[-1] // 2
-    cr_eff = compute_cr_eff(
-        _active_half_window(dyn_dry[..., :mid_d], di_sr),
-        _active_half_window(dyn_dry[..., mid_d:], di_sr),
-        _active_half_window(dyn_wet[..., :mid_w], di_sr),
-        _active_half_window(dyn_wet[..., mid_w:], di_sr),
-    )
 
     metrics: dict[str, Any] = {
         "dc_offset_dbfs": compute_dc_offset_dbfs(pc_seg),
-        "silence_floor_dbfs": silence_floor_dbfs,
         "bands_db": bands_db,
         **fizz_info,
-        **chug_info,
-        "lead_max_20ms_drop_db": compute_lead_gate_cut_db(lead_seg, di_sr),
-        "cr_eff": cr_eff,
         "true_peak_dbtp": compute_true_peak_dbtp(aligned, di_sr),
         "mono_correlation": compute_mono_correlation(aligned),
     }
+
+    if "silence_pre" in di_segments:
+        sil_seg = extract_segment(aligned, di_sr, di_segments["silence_pre"])
+        sil_mono = np.mean(sil_seg, axis=0) if sil_seg.ndim == 2 else sil_seg
+        sil_tail = sil_mono[len(sil_mono) // 2 :]
+        metrics["silence_floor_dbfs"] = round(
+            float(20.0 * np.log10(max(float(np.sqrt(np.mean(sil_tail ** 2))), 1e-12))),
+            2,
+        )
+
+    if "chug_isolated" in di_segments:
+        chug_seg = extract_segment(aligned, di_sr, di_segments["chug_isolated"])
+        metrics.update(
+            compute_chug_tightness(
+                chug_seg,
+                di_sr,
+                tuning_root_hz=targets.tuning_root_hz,
+                noise_floor_dbfs=min(-55.0, float(metrics.get("silence_floor_dbfs", -80.0))),
+            )
+        )
+
+    if "lead_sustain_decay" in di_segments:
+        lead_seg = extract_segment(aligned, di_sr, di_segments["lead_sustain_decay"])
+        metrics["lead_max_20ms_drop_db"] = compute_lead_gate_cut_db(lead_seg, di_sr)
+
+    if "dynamic_touch" in di_segments:
+        dyn_wet = extract_segment(aligned, di_sr, di_segments["dynamic_touch"])
+        dyn_dry = extract_segment(di_audio, di_sr, di_segments["dynamic_touch"])
+        mid_d = dyn_dry.shape[-1] // 2
+        mid_w = dyn_wet.shape[-1] // 2
+        metrics["cr_eff"] = compute_cr_eff(
+            _active_half_window(dyn_dry[..., :mid_d], di_sr),
+            _active_half_window(dyn_dry[..., mid_d:], di_sr),
+            _active_half_window(dyn_wet[..., :mid_w], di_sr),
+            _active_half_window(dyn_wet[..., mid_w:], di_sr),
+        )
 
     if include_tech_probes:
         sweep, inv_filt = generate_farina_sweep(duration_s=1.5, sr=di_sr, peak_dbfs=-42.0)

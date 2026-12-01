@@ -162,6 +162,8 @@ def run_stage_1b_gate_bisection(
     kb = bp.knob_bindings
     if kb.gate_slot_index is None or kb.gate_threshold_param is None:
         return bp, StageResult(stage="stage_1b_gate", skipped=True, loss_before=tracker.best_loss, loss_after=tracker.best_loss, detail="No gate slot bound")
+    if "dynamic_touch" not in di_segments or "silence_pre" not in di_segments:
+        return bp, StageResult(stage="stage_1b_gate", skipped=True, loss_before=tracker.best_loss, loss_after=tracker.best_loss, detail="Segmented silence_pre/dynamic_touch not present on continuous DI")
     slots = get_slot_list(bp, kb.gate_container)
     if not (0 <= kb.gate_slot_index < len(slots)):
         return bp, StageResult(stage="stage_1b_gate", skipped=True, loss_before=tracker.best_loss, loss_after=tracker.best_loss, detail="gate_slot_index out of range")
