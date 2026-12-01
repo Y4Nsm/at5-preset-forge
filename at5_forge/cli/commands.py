@@ -12,8 +12,10 @@ from pydantic import ValidationError
 
 from at5_forge import __version__
 from at5_forge.compiler.compile_at5p import CompileError, compile_blueprint_to_file
+from at5_forge.dsp.di_fetch import DIFetchError, fetch_di_suite
 from at5_forge.inventory.init_cmd import build_inventory
-from at5_forge.inventory.models import GearCategory, InventoryDocument, load_inventory
+from at5_forge.inventory.models import GearCategory, InventoryDocument, load_inventory, save_inventory_atomic
+from at5_forge.inventory.probe_auth import probe_inventory_authorization
 from at5_forge.inventory.query import (
     inventory_inspect,
     inventory_search,
@@ -24,6 +26,7 @@ from at5_forge.ir.targets import load_targets_yaml
 from at5_forge.ir.validator import validate_blueprint
 from at5_forge.paths import ForgePaths, resolve_paths
 from at5_forge.templates import scaffold_preset_workspace
+from at5_forge.vst3.daemon import DaemonClient, DaemonServer
 
 
 def _load_inv_or_fail(paths: ForgePaths, inv_override: str | None) -> InventoryDocument:
@@ -57,8 +60,59 @@ def handle_init(args: argparse.Namespace) -> int:
     paths = resolve_paths()
     out_path = Path(args.output) if args.output else None
     doc, target = build_inventory(paths, no_pak=bool(args.no_pak), output_path=out_path)
+
+    probe_stats: dict[str, int] | None = None
+    if bool(getattr(args, "probe_auth", False)):
+        state_dir = Path(args.state_dir) if getattr(args, "state_dir", None) else paths.daemon_state_dir
+        use_mock = bool(getattr(args, "mock", False))
+        vst3_arg = getattr(args, "vst3", None)
+        ephemeral: DaemonServer | None = None
+        if (state_dir / "daemon.json").is_file() and not use_mock and not vst3_arg:
+            client = DaemonClient.from_state_dir(state_dir)
+        else:
+            backend = "mock" if use_mock else "vst3"
+            vst3_path = Path(vst3_arg) if vst3_arg else paths.vst3_path
+            ephemeral = DaemonServer(backend=backend, vst3_path=None if use_mock else vst3_path, state_dir=None)
+            ephemeral.start()
+            client = ephemeral.client()
+        try:
+            slugs_raw = getattr(args, "probe_slugs", None)
+            slugs = [s.strip() for s in slugs_raw.split(",") if s.strip()] if slugs_raw else None
+            cat_raw = getattr(args, "probe_category", None)
+            cats: tuple[GearCategory, ...] = (
+                (cast(GearCategory, cat_raw),) if cat_raw else ("amp", "stomp", "cab", "rack", "loop_fx")
+            )
+            probe_stats = probe_inventory_authorization(
+                doc,
+                client,
+                categories=cats,
+                slugs=slugs,
+                limit=getattr(args, "probe_limit", None),
+            )
+        finally:
+            if ephemeral is not None:
+                ephemeral.stop()
+        save_inventory_atomic(target, doc)
+
+    di_fetch_res: dict[str, Any] | None = None
+    if bool(getattr(args, "fetch_di", False)):
+        di_dir = Path(args.di_dir) if getattr(args, "di_dir", None) else (paths.data_dir / "di-suite")
+        try:
+            di_fetch_res = fetch_di_suite(
+                di_dir,
+                url=getattr(args, "di_url", None),
+                expected_sha256=getattr(args, "di_sha256", None),
+            )
+        except DIFetchError as exc:
+            _emit({"ok": False, "error": str(exc)}, as_json=bool(args.json), plain_text=f"DI fetch failed: {exc}")
+            return 1
+
     summary = inventory_summary(doc)
-    payload = {"inventory_path": str(target), "sources": doc.sources, "summary": summary}
+    payload: dict[str, Any] = {"inventory_path": str(target), "sources": doc.sources, "summary": summary}
+    if probe_stats is not None:
+        payload["probe_auth"] = probe_stats
+    if di_fetch_res is not None:
+        payload["di_fetch"] = di_fetch_res
     _emit(
         payload,
         as_json=bool(args.json),

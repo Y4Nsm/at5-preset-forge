@@ -57,7 +57,8 @@ Typical workflow:
 
 ```bash
 # 1. Discover local AmpliTube 5 gear and build local inventory.json
-at5-forge init
+#    (add --probe-auth to test authorization via /canary, and --fetch-di to download CC0-1.0 DI stems)
+at5-forge init --probe-auth --fetch-di
 
 # 2. Explore gear progressively (context-safe CLI)
 at5-forge inventory summary --json

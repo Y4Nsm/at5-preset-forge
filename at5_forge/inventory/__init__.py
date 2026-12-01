@@ -21,6 +21,7 @@ from at5_forge.inventory.pak_reader import (
     PakGearRecord,
     read_gear_info_from_pak,
 )
+from at5_forge.inventory.probe_auth import build_minimal_probe_xml, probe_inventory_authorization
 from at5_forge.inventory.query import (
     inventory_inspect,
     inventory_search,
@@ -41,11 +42,13 @@ __all__ = [
     "ParamValueType",
     "allocate_slug",
     "build_inventory",
+    "build_minimal_probe_xml",
     "inventory_inspect",
     "inventory_search",
     "inventory_summary",
     "load_inventory",
     "mine_presets_corpus",
+    "probe_inventory_authorization",
     "read_gear_info_from_pak",
     "save_inventory_atomic",
     "slugify_name",

@@ -46,8 +46,9 @@ Três workspaces prontos para **AmpliTube 5 CS Free** estão incluídos em [pres
 - [`presets/cs-free-tight-high-gain/`](presets/cs-free-tight-high-gain/)
 
 ```bash
-# 1. Construa o inventory.json local a partir dos seus presets e metadados
-at5-forge init
+# 1. Construa o inventory.json local
+#    (adicione --probe-auth para testar licenças via /canary e --fetch-di para baixar a suíte DI CC0-1.0)
+at5-forge init --probe-auth --fetch-di
 
 # 2. Consulte modelos progressivamente (sem estourar contexto)
 at5-forge inventory summary --json

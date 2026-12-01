@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from at5_forge.dsp.di_fetch import DEFAULT_DI_RELEASE_URL, DIFetchError, compute_sha256_file, fetch_di_suite
 from at5_forge.dsp.di_loader import (
     DIManifest,
     DISegment,
@@ -61,6 +62,8 @@ from at5_forge.dsp.reports import (
 )
 
 __all__ = [
+    "DEFAULT_DI_RELEASE_URL",
+    "DIFetchError",
     "DIManifest",
     "DISegment",
     "DIValidationError",
@@ -85,6 +88,7 @@ __all__ = [
     "compute_lead_gate_cut_db",
     "compute_mono_correlation",
     "compute_schroeder_t15_ms",
+    "compute_sha256_file",
     "compute_thd_and_even_odd",
     "compute_true_peak_dbtp",
     "compute_wiener_flatness",
@@ -92,6 +96,7 @@ __all__ = [
     "evaluate_targets",
     "extract_farina_ir_and_mag",
     "extract_segment",
+    "fetch_di_suite",
     "generate_farina_sweep",
     "generate_imd_probe",
     "generate_silence_canary",

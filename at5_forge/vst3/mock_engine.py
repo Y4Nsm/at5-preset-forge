@@ -10,7 +10,7 @@ import numpy as np
 from scipy import signal
 
 from at5_forge.codec.juce_b64 import VAR_MARKER_BOOL_FALSE, VAR_MARKER_STRING, ValueTreeNode, juce_b64_encode
-from at5_forge.codec.raw_state import parse_raw_state
+from at5_forge.codec.raw_state import inject_preset_into_raw_state, parse_raw_state
 from at5_forge.constants import AT5_ROOT_CHILD_TAGS, EMPTY_SLOT_GUID, REPORTED_LATENCY_SAMPLES, STUDIO_V2_ATTRS
 
 
@@ -117,8 +117,32 @@ class MockPluginEngine:
 
     @raw_state.setter
     def raw_state(self, value: bytes) -> None:
-        _ = parse_raw_state(value)
-        self._raw_state = bytes(value)
+        env = parse_raw_state(value)
+        root = ET.fromstring(env.preset_data)
+        changed = False
+        amp_a = root.find("AmpA")
+        if amp_a is not None and amp_a.attrib.get("Model", EMPTY_SLOT_GUID) != EMPTY_SLOT_GUID:
+            amp_in = amp_a.find("Amp")
+            if amp_in is not None and not amp_in.attrib:
+                amp_in.attrib.update({"PreAmp": "5.0", "Bass": "5.0", "Middle": "5.0", "Treble": "5.0", "Presence": "5.0", "Master": "5.0"})
+                changed = True
+        stomp_a1 = root.find("StompA1")
+        if stomp_a1 is not None and stomp_a1.attrib.get("Stomp0", EMPTY_SLOT_GUID) != EMPTY_SLOT_GUID:
+            s0 = stomp_a1.find("Slot0")
+            if s0 is not None and set(s0.attrib.keys()) <= {"Bypass"}:
+                s0.attrib.update({"Bypass": "0", "Drive": "3.0", "Level": "5.0", "Tone": "5.0"})
+                changed = True
+        if changed:
+            xml_out = '<?xml version="1.0" encoding="UTF-8"?>\n\n' + ET.tostring(root, encoding="unicode")
+            self._raw_state = inject_preset_into_raw_state(
+                bytes(value),
+                xml_out,
+                preset_name=root.attrib.get("PresetName", "MockPreset"),
+                preset_path=root.attrib.get("PresetPath", ""),
+                bypass=bool(env.bypass),
+            )
+        else:
+            self._raw_state = bytes(value)
 
     def reset(self) -> None:
         self._sample_cursor = 0

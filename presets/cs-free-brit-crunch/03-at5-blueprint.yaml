@@ -1,50 +1,53 @@
-schema_version: "1.0"
+schema_version: '1.0'
 topology: single_chain_v1
 required_tier: cs_free
-
 meta:
-  name: "CS Free Brit Crunch"
-  description: "Classic British rock crunch built strictly with AmpliTube 5 CS Free gear"
+  name: CS Free Brit Crunch
+  description: Classic British rock crunch built strictly with AmpliTube 5 CS Free
+    gear
   bpm: 120.0
   sound_character: Crunch
   instrument: H-H (LP)
   body: Solid Body
   pickup_position: Bridge
   style: Rock
-  keywords: "crunch, british, cs_free, flagship"
-
+  keywords: crunch, british, cs_free, flagship
 rig:
   input_gain: 1.0
   stomp_pre:
-    - model: overscream
-      bypass: false
-      is_wet_fx: false
-      params:
-        Drive: 1.5
-        Level: 6.5
-        Tone: 5.5
+  - model: overscream
+    guid_override: null
+    bypass: false
+    is_wet_fx: false
+    params:
+      Drive: 0.0
+      Level: 6.5
+      Tone: 5.5
   stomp_pre_2: []
   amp:
     model: brit-8000
+    guid_override: null
     bypass: false
     output_volume: 1.0
     params:
       Sensitivity_JCM800AT4: 1.0
-      PreAmp_JCM800AT4: 5.5
-      Bass_JCM800AT4: 4.5
-      Middle_JCM800AT4: 5.8
-      Treble_JCM800AT4: 5.5
-      Presence_JCM800AT4: 4.5
+      PreAmp_JCM800AT4: 3.406
+      Bass_JCM800AT4: 7.707
+      Middle_JCM800AT4: 8.017
+      Treble_JCM800AT4: 1.5
+      Presence_JCM800AT4: 2.484
       Master_JCM800AT4: 5.5
   loop_fx: []
   cab:
     model: 4x12-brit-8000
+    guid_override: null
     bypass: false
     ir_decimation: true
     speakers:
-      - brit-green
+    - brit-green
     mic_0:
       model: dynamic-57
+      guid_override: null
       enabled: true
       level_db: 0.0
       pan: 0.0
@@ -74,7 +77,6 @@ rig:
   di_level_db: -201.0
   output_level: 1.0
   studio_output_pan: 0.5
-
 knob_bindings:
   gate_container: stomp_pre
   gate_slot_index: null

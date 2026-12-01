@@ -11,6 +11,7 @@ import numpy as np
 from at5_forge.codec.raw_state import inject_preset_into_raw_state
 from at5_forge.vst3.daemon import DaemonClient
 from at5_forge.vst3.mock_engine import MockPluginEngine
+from at5_forge.vst3.worker import WorkerSession
 
 
 class MockDaemonClient(DaemonClient):
@@ -19,6 +20,7 @@ class MockDaemonClient(DaemonClient):
     def __init__(self) -> None:
         super().__init__(host="127.0.0.1", port=0, token="mock")
         self.engine = MockPluginEngine()
+        self._session = WorkerSession(self.engine, "mock")
         self._template_raw_state = bytes(self.engine.raw_state)
         self._last_digest: str | None = None
         self.reload_count: int = 0
@@ -74,6 +76,16 @@ class MockDaemonClient(DaemonClient):
             "sample_rate": sample_rate,
             "frames": int(out.shape[1]),
         }
+
+    def canary(self, preset_xml: str, *, preset_name: str = "Canary", sample_rate: int = 22050) -> dict[str, Any]:
+        return self._session.handle_command(
+            {"cmd": "canary", "preset_xml": preset_xml, "preset_name": preset_name, "sample_rate": sample_rate}
+        )
+
+    def reflect(self, preset_xml: str, *, preset_name: str = "Reflect") -> dict[str, Any]:
+        return self._session.handle_command(
+            {"cmd": "reflect", "preset_xml": preset_xml, "preset_name": preset_name}
+        )
 
 
 __all__ = ["MockDaemonClient", "MockPluginEngine"]

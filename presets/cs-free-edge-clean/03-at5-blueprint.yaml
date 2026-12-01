@@ -1,52 +1,54 @@
-schema_version: "1.0"
+schema_version: '1.0'
 topology: single_chain_v1
 required_tier: cs_free
-
 meta:
-  name: "CS Free Edge Clean"
-  description: "Dynamic clean and edge-of-breakup tone using only AmpliTube 5 CS Free gear"
+  name: CS Free Edge Clean
+  description: Dynamic clean and edge-of-breakup tone using only AmpliTube 5 CS Free
+    gear
   bpm: 120.0
   sound_character: Clean
   instrument: S-S-S (Strat)
   body: Solid Body
   pickup_position: Neck
   style: Blues
-  keywords: "clean, edge_of_breakup, single_coil, cs_free, flagship"
-
+  keywords: clean, edge_of_breakup, single_coil, cs_free, flagship
 rig:
   input_gain: 1.0
   stomp_pre: []
   stomp_pre_2: []
   amp:
     model: brit-8000
+    guid_override: null
     bypass: false
     output_volume: 1.0
     params:
       Sensitivity_JCM800AT4: 0.0
-      PreAmp_JCM800AT4: 2.2
-      Bass_JCM800AT4: 4.5
-      Middle_JCM800AT4: 5.5
-      Treble_JCM800AT4: 6.0
-      Presence_JCM800AT4: 5.0
+      PreAmp_JCM800AT4: 4.294
+      Bass_JCM800AT4: 7.707
+      Middle_JCM800AT4: 9.5
+      Treble_JCM800AT4: 7.126
+      Presence_JCM800AT4: 6.518
       Master_JCM800AT4: 6.2
   loop_fx: []
   cab:
     model: 4x12-brit-8000
+    guid_override: null
     bypass: false
     ir_decimation: true
     speakers:
-      - brit-green
+    - brit-green
     mic_0:
       model: dynamic-57
+      guid_override: null
       enabled: true
       level_db: 0.0
       pan: 0.0
       mute: false
       solo: false
       phase_invert: false
-      x_axis: 0.12
+      x_axis: -0.36
       y_axis: 0.0
-      distance: 0.12
+      distance: 0.48
       angle: 0
       speaker_index: 0
     mic_1: null
@@ -67,7 +69,6 @@ rig:
   di_level_db: -201.0
   output_level: 1.0
   studio_output_pan: 0.5
-
 knob_bindings:
   gate_container: stomp_pre
   gate_slot_index: null
