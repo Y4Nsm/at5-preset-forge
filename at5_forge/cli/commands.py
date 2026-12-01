@@ -97,11 +97,23 @@ def handle_init(args: argparse.Namespace) -> int:
     di_fetch_res: dict[str, Any] | None = None
     if bool(getattr(args, "fetch_di", False)):
         di_dir = Path(args.di_dir) if getattr(args, "di_dir", None) else (paths.data_dir / "di-suite")
+        di_url = getattr(args, "di_url", None)
+        di_sha = getattr(args, "di_sha256", None)
+        manifest_path: Path | None = None
+        if di_url is None and di_sha is None:
+            for cand in (
+                Path.cwd() / "di-suite" / "di-manifest.json",
+                Path(__file__).resolve().parents[2] / "di-suite" / "di-manifest.json",
+            ):
+                if cand.is_file():
+                    manifest_path = cand
+                    break
         try:
             di_fetch_res = fetch_di_suite(
                 di_dir,
-                url=getattr(args, "di_url", None),
-                expected_sha256=getattr(args, "di_sha256", None),
+                url=di_url,
+                manifest_path=manifest_path,
+                expected_sha256=di_sha,
             )
         except DIFetchError as exc:
             _emit({"ok": False, "error": str(exc)}, as_json=bool(args.json), plain_text=f"DI fetch failed: {exc}")

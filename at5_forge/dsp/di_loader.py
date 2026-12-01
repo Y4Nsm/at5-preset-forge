@@ -34,7 +34,7 @@ class DIManifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: str = "1.0"
-    license: str = "CC0-1.0"
+    license: str = "MIT"
     release_asset_name: str = ""
     audio_file: str = ""
     sha256: str | None = None

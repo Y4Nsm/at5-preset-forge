@@ -47,7 +47,7 @@ Três workspaces prontos para **AmpliTube 5 CS Free** estão incluídos em [pres
 
 ```bash
 # 1. Construa o inventory.json local
-#    (adicione --probe-auth para testar licenças via /canary e --fetch-di para baixar a suíte DI CC0-1.0)
+#    (adicione --probe-auth para testar licenças via /canary e --fetch-di para baixar a suíte DI real MIT / TONE3000)
 at5-forge init --probe-auth --fetch-di
 
 # 2. Consulte modelos progressivamente (sem estourar contexto)

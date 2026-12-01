@@ -1,4 +1,4 @@
-"""CC0-1.0 DI pack downloader with strict SHA-256 verification and TarSlip-safe extraction."""
+"""MIT (TONE3000) guitar DI pack downloader with SHA-256 verification and TarSlip-safe extraction."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from at5_forge.dsp.di_loader import load_di_manifest
 DEFAULT_DI_RELEASE_URL = (
     "https://github.com/Y4Nsm/at5-preset-forge/releases/download/di-v1.0/at5-di-suite-v1.0.tar.gz"
 )
+DEFAULT_DI_SHA256 = "4f4ebc9d10f9da3445ddbd1bd029d472b2d998a20584baff2553b0b6f7987958"
 
 
 class DIFetchError(RuntimeError):
@@ -96,6 +97,8 @@ def fetch_di_suite(
         man = load_di_manifest(manifest_path)
         if man.sha256:
             exp_hash = man.sha256.strip().lower()
+    if exp_hash is None and eff_url == DEFAULT_DI_RELEASE_URL:
+        exp_hash = DEFAULT_DI_SHA256
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     url_name = Path(parsed.path).name or "di-suite.tar.gz"
