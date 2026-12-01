@@ -1,6 +1,6 @@
 # at5-preset-forge
 
-[![CI](https://github.com/at5-preset-forge/at5-preset-forge/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/Y4Nsm/at5-preset-forge/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
@@ -39,7 +39,7 @@ pip install "at5-preset-forge[render]"
 From source:
 
 ```bash
-git clone https://github.com/at5-preset-forge/at5-preset-forge.git
+git clone https://github.com/Y4Nsm/at5-preset-forge.git
 cd at5-preset-forge
 python -m pip install -e ".[dev,render]"
 ```

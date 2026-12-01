@@ -11,7 +11,7 @@ from typing import Any
 
 _WIN32 = sys.platform == "win32"
 
-if _WIN32:
+if sys.platform == "win32":
     from ctypes import wintypes
 
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -72,7 +72,7 @@ class WorkerJob:
     def __init__(self, proc: subprocess.Popen[str]) -> None:
         self.proc = proc
         self._job_handle: int = 0
-        if _WIN32:
+        if sys.platform == "win32" and _WIN32:
             job = int(_kernel32.CreateJobObjectW(None, None))
             if not job:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -118,7 +118,7 @@ class WorkerJob:
 
     def terminate_immediately(self) -> None:
         """Close Job Object handle (Windows) or kill process group (POSIX)."""
-        if _WIN32 and self._job_handle:
+        if sys.platform == "win32" and _WIN32 and self._job_handle:
             _kernel32.CloseHandle(wintypes.HANDLE(self._job_handle))
             self._job_handle = 0
             try:
@@ -144,6 +144,6 @@ class WorkerJob:
 
     def close(self) -> None:
         """Release Job handle cleanly after normal worker exit."""
-        if _WIN32 and self._job_handle:
+        if sys.platform == "win32" and _WIN32 and self._job_handle:
             _kernel32.CloseHandle(wintypes.HANDLE(self._job_handle))
             self._job_handle = 0

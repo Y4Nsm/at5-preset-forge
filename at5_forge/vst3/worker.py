@@ -49,6 +49,8 @@ class PluginEngine(Protocol):
 
 
 def _pump_win32_once() -> None:
+    if sys.platform != "win32":
+        return
     if not _WIN32:
         return
     from ctypes import wintypes

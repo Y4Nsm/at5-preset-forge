@@ -14,7 +14,7 @@ from urllib.request import urlopen
 from at5_forge.dsp.di_loader import load_di_manifest
 
 DEFAULT_DI_RELEASE_URL = (
-    "https://github.com/at5-preset-forge/at5-preset-forge/releases/download/di-v1.0/at5-di-suite-v1.0.tar.gz"
+    "https://github.com/Y4Nsm/at5-preset-forge/releases/download/di-v1.0/at5-di-suite-v1.0.tar.gz"
 )
 
 

@@ -62,6 +62,11 @@ mcp = [
 at5-forge = "at5_forge.cli.main:main"
 at5-forge-mcp = "at5_forge.mcp.server:main"
 
+[project.urls]
+Homepage = "https://github.com/Y4Nsm/at5-preset-forge"
+Repository = "https://github.com/Y4Nsm/at5-preset-forge"
+Issues = "https://github.com/Y4Nsm/at5-preset-forge/issues"
+
 [tool.setuptools.packages.find]
 include = ["at5_forge*"]
 

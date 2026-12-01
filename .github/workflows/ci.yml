@@ -52,7 +52,7 @@ jobs:
             VENV_BIN="${RUNNER_TEMP}/clean-venv/Scripts"
           fi
           "${VENV_BIN}/python" -m pip install --upgrade pip
-          "${VENV_BIN}/python" -m pip install .
+          "${VENV_BIN}/python" -m pip install dist/*.whl
           cd "${RUNNER_TEMP}"
           "${VENV_BIN}/at5-forge" --help
           "${VENV_BIN}/at5-forge" --version
