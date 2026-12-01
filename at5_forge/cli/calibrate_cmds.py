@@ -92,7 +92,10 @@ def _load_di_for_run(
 
     di_path = Path(di_override)
     data_nf, sr = sf.read(str(di_path), dtype="float32", always_2d=True)
-    mono = np.mean(data_nf, axis=1, dtype=np.float64) if data_nf.shape[1] > 1 else data_nf[:, 0].astype(np.float64)
+    mono: np.ndarray = np.asarray(
+        np.mean(data_nf, axis=1, dtype=np.float64) if data_nf.shape[1] > 1 else data_nf[:, 0],
+        dtype=np.float64,
+    )
     dur_s = len(mono) / sr
     if manifest_override:
         manifest = load_di_manifest(Path(manifest_override))

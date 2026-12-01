@@ -152,7 +152,11 @@ class MockPluginEngine:
             self.reset()
         arr = np.asarray(audio, dtype=np.float32)
         out_shape_1d = arr.ndim == 1
-        mono = arr.astype(np.float64) if out_shape_1d else np.mean(arr, axis=0, dtype=np.float64)
+        mono: np.ndarray = (
+            arr.astype(np.float64)
+            if out_shape_1d
+            else np.asarray(np.mean(arr, axis=0, dtype=np.float64), dtype=np.float64)
+        )
 
         env = parse_raw_state(self._raw_state)
         root = ET.fromstring(env.preset_data)
