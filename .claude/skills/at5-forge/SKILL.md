@@ -7,6 +7,9 @@ description: Build, validate, audit, calibrate, and install deterministic AmpliT
 
 Use this workflow whenever designing or tuning an AmpliTube 5 guitar preset:
 
+## 0. User Interview & Session Audit Log (Before Designing)
+Clarify any underspecified musical, rig, or workflow requirements directly with the user before selecting gear or locking DSP targets, and maintain `00-session-log.md` inside the preset workspace across the whole session (opening prompt, interview Q&A, tool trace, trade-offs, calibration evidence, and deviations).
+
 ## 1. Progressive Inventory Lookup (Never Guess Slugs or Param Names)
 ```bash
 at5-forge inventory summary --json

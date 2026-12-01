@@ -1,6 +1,9 @@
 # AGENTS.md — Operational Contract for AI Coding & Tone Agents
 
 ## Hard Rules
+0. **User Interview & Session Audit Trail (Mandatory Before Tone Design):**
+   - Before researching gear, locking `02-spec-targets.yaml`, or authoring `03-at5-blueprint.yaml`, run a concise user interview to clarify any underspecified musical, rig, or workflow intent instead of silently assuming it.
+   - Maintain `00-session-log.md` in the preset workspace throughout the session (opening request, interview Q&A, progressive discovery/tool trace, rig design trade-offs, calibration evidence, and final artifacts/deviations) so an external reviewer can audit the complete workflow.
 1. **Zero Hallucination:** Never guess AmpliTube 5 model GUIDs or XML parameter names (watch historical typos like `PealReduction` or model suffixes like `_JCM800AT4`). Always query progressively:
    - `at5-forge inventory summary --json` (or `at5_inventory_query` `mode="summary"`)
    - `at5-forge inventory search --category <cat> --query "<regex>" --json`

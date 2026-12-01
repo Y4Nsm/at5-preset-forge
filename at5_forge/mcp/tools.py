@@ -43,7 +43,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "at5_new_preset",
-        "description": "Scaffold a new preset engineering workspace (01-research.md, 02-spec-targets.yaml, 03-at5-blueprint.yaml, 04-calibration-log.md).",
+        "description": "Scaffold a new preset engineering workspace (00-session-log.md, 01-research.md, 02-spec-targets.yaml, 03-at5-blueprint.yaml, 04-calibration-log.md).",
         "inputSchema": {
             "type": "object",
             "properties": {

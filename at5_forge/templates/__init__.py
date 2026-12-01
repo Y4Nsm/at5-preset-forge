@@ -6,6 +6,7 @@ from importlib import resources
 from pathlib import Path
 
 _TEMPLATE_FILES: tuple[str, ...] = (
+    "00-session-log.md",
     "01-research.md",
     "02-spec-targets.yaml",
     "03-at5-blueprint.yaml",

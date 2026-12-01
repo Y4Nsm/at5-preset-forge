@@ -122,7 +122,8 @@ def test_mcp_server_jsonrpc_protocol_and_all_6_tools(tmp_path: Path) -> None:
 
     ws = tmp_path / "mcp_ws"
     p_new, err = _call_tool(srv, 9, "at5_new_preset", {"dest_dir": str(ws), "name": "McpTone"})
-    assert not err and len(p_new["files"]) == 4
+    assert not err and len(p_new["files"]) == 5
+    assert (ws / "00-session-log.md").is_file()
 
     p_val, err = _call_tool(srv, 10, "at5_validate", {"path": str(ws / "03-at5-blueprint.yaml"), "inventory_path": str(inv_path)})
     assert not err and p_val["ok"] is True

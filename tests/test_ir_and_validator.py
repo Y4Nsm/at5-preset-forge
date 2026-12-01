@@ -96,7 +96,8 @@ def _make_sample_inventory(*, authorized_amp: bool | None = True) -> InventoryDo
 
 def test_packaged_templates_parse_and_validate(tmp_path: Path) -> None:
     files = scaffold_preset_workspace(tmp_path / "ws", "BritCrunch")
-    assert len(files) == 4
+    assert len(files) == 5
+    assert (tmp_path / "ws" / "00-session-log.md").is_file()
     bp = load_blueprint_yaml(tmp_path / "ws" / "03-at5-blueprint.yaml")
     targets = load_targets_yaml(tmp_path / "ws" / "02-spec-targets.yaml")
     assert bp.meta.name == "BritCrunch"
