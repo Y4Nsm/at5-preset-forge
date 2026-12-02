@@ -23,7 +23,7 @@ from at5_forge.calibrate.dry_core import (
 )
 from at5_forge.calibrate.vir_and_eq import run_stage_2_vir_and_eq
 from at5_forge.calibrate.wet_rig import run_stage_3_wet_rig_audit
-from at5_forge.dsp.evaluator import evaluate_preset_via_daemon
+from at5_forge.dsp.evaluator import evaluate_preset_via_daemon, extract_segment
 from at5_forge.dsp.profile_ref import ReferenceProfile, compare_to_reference
 from at5_forge.dsp.reports import (
     DSPReport,
@@ -88,6 +88,7 @@ def run_calibration_pipeline(
     calibrate: bool = True,
     allow_unlicensed: bool = False,
     ref_profile: ReferenceProfile | None = None,
+    guide_by_ref: bool = False,
     write_blueprint_path: Path | None = None,
     calibration_log_path: Path | None = None,
 ) -> CalibrationResult:
@@ -98,15 +99,18 @@ def run_calibration_pipeline(
         raise ValueError(f"Blueprint validation failed before calibration: {msgs}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    tracker = HistoryTracker(out_dir / ".forge-history")
+    tracker = HistoryTracker(out_dir / ".forge-history", reset_history=calibrate)
+    ref_lsd_weight = 1.5 if (guide_by_ref and ref_profile is not None) else 0.0
+    guide = ref_lsd_weight > 0.0
 
     original_bp = clone_blueprint(blueprint)
     base_rep, base_dry_audio = evaluate_preset_via_daemon(
         original_bp, targets, inventory, client,
         di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
         include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+        ref_profile=ref_profile, guide_by_ref=guide,
     )
-    loss_initial = compute_calibration_loss(base_rep.metrics, targets)
+    loss_initial = compute_calibration_loss(base_rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
     tracker.record_candidate("baseline_dry", original_bp, loss_initial, base_rep.hard_failures)
 
     stages: list[StageResult] = []
@@ -114,7 +118,8 @@ def run_calibration_pipeline(
 
     if calibrate:
         cur_bp, s1a = run_stage_1a_gain(
-            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker, allow_unlicensed=allow_unlicensed
+            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker,
+            allow_unlicensed=allow_unlicensed, ref_profile=ref_profile, ref_lsd_weight=ref_lsd_weight,
         )
         stages.append(s1a)
         cur_bp, s1b = run_stage_1b_gate_bisection(
@@ -122,11 +127,13 @@ def run_calibration_pipeline(
         )
         stages.append(s1b)
         cur_bp, s1c = run_stage_1c_tone_stack_jacobian(
-            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker, allow_unlicensed=allow_unlicensed
+            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker,
+            allow_unlicensed=allow_unlicensed, ref_profile=ref_profile, ref_lsd_weight=ref_lsd_weight,
         )
         stages.append(s1c)
         cur_bp, s2 = run_stage_2_vir_and_eq(
-            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker, allow_unlicensed=allow_unlicensed
+            cur_bp, targets, inventory, client, di_audio, di_sr, di_segments, tracker,
+            allow_unlicensed=allow_unlicensed, ref_profile=ref_profile, ref_lsd_weight=ref_lsd_weight,
         )
         stages.append(s2)
 
@@ -145,16 +152,21 @@ def run_calibration_pipeline(
         di_segments,
         dry_audio=final_dry_audio,
         allow_unlicensed=allow_unlicensed,
+        calibrate=calibrate,
+        ref_profile=ref_profile,
+        ref_lsd_weight=ref_lsd_weight,
     )
     stages.append(s3)
 
-    loss_final = compute_calibration_loss(final_report.metrics, targets)
+    loss_final = compute_calibration_loss(final_report.metrics, targets, ref_lsd_weight=ref_lsd_weight)
     tracker.record_candidate("final_wet", final_bp, loss_final, final_report.hard_failures)
 
     ref_cmp: dict[str, Any] | None = None
     if ref_profile is not None:
+        ref_seg_name = "open_complex_chord" if (targets.preset_class == "clean" and "open_complex_chord" in di_segments) else "power_chord_sustain"
+        ref_slice = extract_segment(final_audio, di_sr, di_segments[ref_seg_name]) if ref_seg_name in di_segments else final_audio
         ref_cmp = compare_to_reference(
-            final_audio, di_sr, ref_profile, tuning_root_hz=targets.tuning_root_hz
+            ref_slice, di_sr, ref_profile, tuning_root_hz=targets.tuning_root_hz
         )
         final_report.metrics["reference_comparison"] = ref_cmp
 

@@ -203,6 +203,17 @@ def check_knob_bindings(
                 did_you_mean=suggest_similar(param_name, amp_item.params.keys(), limit=5),
                 hint=f"at5-forge inventory inspect {amp_item.slug} --json",
             )
+    for idx, geq_param in enumerate(kb.amp_geq_params):
+        if amp_item is not None and amp_item.params and geq_param not in amp_item.params:
+            add_issue(
+                issues,
+                "error",
+                "INVALID_KNOB_BINDING",
+                f"knob_bindings.amp_geq_params[{idx}]",
+                f"Bound GEQ parameter {geq_param!r} not found on amp {amp_item.slug!r}.",
+                did_you_mean=suggest_similar(geq_param, amp_item.params.keys(), limit=5),
+                hint=f"at5-forge inventory inspect {amp_item.slug} --json",
+            )
 
     def check_slot_binding(container: str, slot_idx: int | None, param_name: str | None, path: str) -> None:
         if slot_idx is None:
@@ -233,3 +244,5 @@ def check_knob_bindings(
     check_slot_binding(kb.gate_container, kb.gate_slot_index, kb.gate_threshold_param, "knob_bindings.gate_threshold_param")
     check_slot_binding("stomp_pre", kb.pre_drive_slot_index, kb.pre_drive_param, "knob_bindings.pre_drive_param")
     check_slot_binding(kb.post_eq_container, kb.post_eq_target_slot, None, "knob_bindings.post_eq_target_slot")
+    check_slot_binding(kb.wet_mod_container, kb.wet_mod_slot_index, None, "knob_bindings.wet_mod_slot_index")
+    check_slot_binding(kb.wet_reverb_container, kb.wet_reverb_slot_index, None, "knob_bindings.wet_reverb_slot_index")

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scipy import signal
 
 from at5_forge.dsp.metrics import apply_hpf_10hz, compute_mono_correlation
+from at5_forge.dsp.wet_features import extract_wet_features
 
 
 class ReferenceProfile(BaseModel):
@@ -27,16 +28,17 @@ class ReferenceProfile(BaseModel):
     envelope_freqs_hz: list[float] = Field(default_factory=list)
     envelope_half_oct_db: list[float] = Field(default_factory=list)
     alerts: list[str] = Field(default_factory=list)
+    wet_features: dict[str, Any] = Field(default_factory=dict)
 
 
-def _compute_welch_psd(audio: np.ndarray, sr: int, *, average_lr: bool) -> tuple[np.ndarray, np.ndarray]:
+def _compute_welch_psd(audio: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
     x = apply_hpf_10hz(audio, sr)
-    if x.ndim == 2 and x.shape[0] >= 2 and average_lr:
+    if x.ndim == 2 and x.shape[0] >= 2:
         nperseg = min(4096, x.shape[1])
         freqs, p_l = signal.welch(x[0], fs=sr, nperseg=nperseg)
         _, p_r = signal.welch(x[1], fs=sr, nperseg=nperseg)
         return np.asarray(freqs, dtype=np.float64), np.asarray(0.5 * (p_l + p_r), dtype=np.float64)
-    mono = np.mean(x, axis=0) if x.ndim == 2 else x
+    mono = x[0] if x.ndim == 2 else x
     nperseg = min(4096, len(mono))
     freqs, psd = signal.welch(mono, fs=sr, nperseg=nperseg)
     return np.asarray(freqs, dtype=np.float64), np.asarray(psd, dtype=np.float64)
@@ -106,7 +108,7 @@ def profile_reference_audio(
         rho_lr = 1.0
         double_tracked = False
 
-    freqs, psd = _compute_welch_psd(x, sr, average_lr=double_tracked)
+    freqs, psd = _compute_welch_psd(x, sr)
     bands_db = _bands_from_psd(freqs, psd, sr, tuning_root_hz)
     env_freqs, env_db = compute_half_octave_envelope(psd, freqs, sr)
 
@@ -134,6 +136,7 @@ def profile_reference_audio(
         envelope_freqs_hz=env_freqs,
         envelope_half_oct_db=env_db,
         alerts=alerts,
+        wet_features=extract_wet_features(x, sr),
     )
 
 
@@ -144,6 +147,33 @@ def profile_reference_file(path: Path, *, tuning_root_hz: float = 82.41) -> Refe
     if arr.shape[0] == 1:
         arr = arr[0]
     return profile_reference_audio(arr, int(sr), tuning_root_hz=tuning_root_hz)
+
+
+def compute_masked_ref_lsd(
+    rendered_audio: np.ndarray,
+    sr: int,
+    ref: ReferenceProfile,
+    *,
+    f_min: float = 150.0,
+    f_max: float = 6000.0,
+) -> float:
+    """Compute bleed-masked 1/2-octave LSD (dB) strictly inside [f_min, f_max] vs ReferenceProfile."""
+    ref_freqs = np.asarray(ref.envelope_freqs_hz, dtype=np.float64)
+    ref_env = np.asarray(ref.envelope_half_oct_db, dtype=np.float64)
+    if len(ref_freqs) == 0:
+        return 0.0
+    freqs, psd = _compute_welch_psd(np.asarray(rendered_audio, dtype=np.float64), sr)
+    rend_freqs_l, rend_env_l = compute_half_octave_envelope(psd, freqs, sr, num_points=len(ref_freqs))
+    rend_freqs = np.asarray(rend_freqs_l, dtype=np.float64)
+    rend_env = np.asarray(rend_env_l, dtype=np.float64)
+    if len(ref_freqs) != len(rend_freqs) or not np.allclose(ref_freqs, rend_freqs, rtol=1e-3):
+        rend_env = np.interp(ref_freqs, rend_freqs, rend_env)
+    mask = (ref_freqs >= f_min) & (ref_freqs <= f_max)
+    if not np.any(mask):
+        mask = np.ones_like(ref_freqs, dtype=bool)
+    r_sub = ref_env[mask] - float(np.mean(ref_env[mask]))
+    y_sub = rend_env[mask] - float(np.mean(rend_env[mask]))
+    return round(float(np.sqrt(np.mean((y_sub - r_sub) ** 2))), 3)
 
 
 def compare_to_reference(
@@ -165,15 +195,31 @@ def compare_to_reference(
     else:
         rend_interp = rend_env
     lsd_db = float(np.sqrt(np.mean((rend_interp - ref_env) ** 2))) if len(ref_env) else 0.0
+    masked_lsd = compute_masked_ref_lsd(rendered_audio, sr, ref)
     band_deltas = {
         k: round(rend_prof.bands_db.get(k, -90.0) - ref.bands_db.get(k, -90.0), 3)
         for k in ref.bands_db
     }
+    wet_cmp: dict[str, Any] = {}
+    if ref.wet_features and rend_prof.wet_features:
+        rc = ref.wet_features.get("band_coherence", {})
+        yc = rend_prof.wet_features.get("band_coherence", {})
+        rl = ref.wet_features.get("lfo", {})
+        yl = rend_prof.wet_features.get("lfo", {})
+        rr = ref.wet_features.get("reverb_tail", {})
+        yr = rend_prof.wet_features.get("reverb_tail", {})
+        wet_cmp = {
+            "band_coherence_deltas": {k: round(float(yc.get(k, 1.0)) - float(rc.get(k, 1.0)), 4) for k in rc},
+            "lfo_rate_delta_hz": round(float(yl.get("lfo_rate_hz", 0.0)) - float(rl.get("lfo_rate_hz", 0.0)), 3),
+            "rt60_delta_s": round(float(yr.get("rt60_s", 0.0)) - float(rr.get("rt60_s", 0.0)), 3),
+        }
     return {
         "advisory_only": True,
         "lsd_half_oct_db": round(lsd_db, 3),
+        "masked_lsd_150_6k_db": masked_lsd,
         "band_deltas_db": band_deltas,
         "double_tracked_detected": ref.double_tracked_detected,
         "rho_lr_ref": ref.rho_lr,
+        "wet_comparison": wet_cmp,
         "alerts": list(ref.alerts),
     }

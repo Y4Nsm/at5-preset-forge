@@ -22,11 +22,11 @@ from at5_forge.inventory.query import (
     inventory_summary,
 )
 from at5_forge.ir.blueprint import load_blueprint_yaml
-from at5_forge.ir.targets import load_targets_yaml
+from at5_forge.ir.targets import PickupClass, PresetClass, load_targets_yaml
 from at5_forge.ir.validator import validate_blueprint
 from at5_forge.paths import ForgePaths, resolve_paths
 from at5_forge.templates import scaffold_preset_workspace
-from at5_forge.vst3.daemon import DaemonClient, DaemonServer
+from at5_forge.vst3.connection import connect_or_spawn_daemon
 
 
 def _load_inv_or_fail(paths: ForgePaths, inv_override: str | None) -> InventoryDocument:
@@ -66,15 +66,12 @@ def handle_init(args: argparse.Namespace) -> int:
         state_dir = Path(args.state_dir) if getattr(args, "state_dir", None) else paths.daemon_state_dir
         use_mock = bool(getattr(args, "mock", False))
         vst3_arg = getattr(args, "vst3", None)
-        ephemeral: DaemonServer | None = None
-        if (state_dir / "daemon.json").is_file() and not use_mock and not vst3_arg:
-            client = DaemonClient.from_state_dir(state_dir)
-        else:
-            backend = "mock" if use_mock else "vst3"
-            vst3_path = Path(vst3_arg) if vst3_arg else paths.vst3_path
-            ephemeral = DaemonServer(backend=backend, vst3_path=None if use_mock else vst3_path, state_dir=None)
-            ephemeral.start()
-            client = ephemeral.client()
+        client, ephemeral = connect_or_spawn_daemon(
+            state_dir=state_dir,
+            use_mock=use_mock,
+            vst3_override=Path(vst3_arg) if vst3_arg else None,
+            default_vst3_path=paths.vst3_path,
+        )
         try:
             slugs_raw = getattr(args, "probe_slugs", None)
             slugs = [s.strip() for s in slugs_raw.split(",") if s.strip()] if slugs_raw else None
@@ -178,7 +175,9 @@ def handle_inventory(args: argparse.Namespace) -> int:
 
 
 def handle_new_preset(args: argparse.Namespace) -> int:
-    written = scaffold_preset_workspace(Path(args.dest_dir), args.name)
+    p_cls = cast(PresetClass | None, getattr(args, "preset_class", None))
+    k_cls = cast(PickupClass | None, getattr(args, "pickup_class", None))
+    written = scaffold_preset_workspace(Path(args.dest_dir), args.name, preset_class=p_cls, pickup_class=k_cls)
     payload = {"dest_dir": str(Path(args.dest_dir)), "files": [str(p) for p in written]}
     _emit(
         payload,

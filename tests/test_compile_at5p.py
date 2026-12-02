@@ -89,6 +89,57 @@ def test_compile_blueprint_emits_clean_v2_and_injects_into_raw_state(
     assert prog_root.tag == "Program"
     assert prog_root.attrib["PresetPath"] == ""
 
+    # Output element carries rig.output_level once (Studio OutputVolume stays unity) and MetaInfo has full fields
+    out_el = root.find("Output")
+    meta_el = root.find("MetaInfo")
+    assert studio.attrib["OutputVolume"] == "1"
+    assert out_el is not None and out_el.attrib["Output"] == "1"
+    assert meta_el is not None
+    for key in ("Artist", "Band", "Song", "SongStructureElement"):
+        assert key in meta_el.attrib
+
+    bp_trim = PresetBlueprint.model_validate({**bp_full.model_dump(), "rig": {**bp_full.model_dump()["rig"], "output_level": 0.7}})
+    trim_root = ET.fromstring(compile_blueprint_to_xml(bp_trim, inv))
+    trim_studio = trim_root.find("Studio")
+    trim_out = trim_root.find("Output")
+    assert trim_studio is not None and trim_studio.attrib["OutputVolume"] == "1"
+    assert trim_out is not None and trim_out.attrib["Output"] == "0.7"
+
+    # 2-speaker cab maps [A, B] -> [A, A, B, B] and MetaInfo preserves Artist/Band/Song/SongStructureElement
+    inv.items["brit-v30"] = inv.items["brit-green"].model_copy(
+        update={"slug": "brit-v30", "display_name": "Brit V30", "guid": "00000000000000000000000000000031"}
+    )
+    d2 = bp_full.model_dump()
+    d2["rig"]["cab"]["speakers"] = ["brit-green", "brit-v30"]
+    d2["meta"].update({"artist": "ArtistX", "band": "BandY", "song": "SongZ", "song_structure_element": "Intro"})
+    root2 = ET.fromstring(compile_blueprint_to_xml(PresetBlueprint.model_validate(d2), inv))
+    cab2 = root2.find("CabA")
+    meta2 = root2.find("MetaInfo")
+    assert cab2 is not None
+    assert [cab2.attrib[f"SpeakerModel{i}"] for i in range(4)] == [
+        "00000000000000000000000000000030",
+        "00000000000000000000000000000030",
+        "00000000000000000000000000000031",
+        "00000000000000000000000000000031",
+    ]
+    assert meta2 is not None
+    assert meta2.attrib["Artist"] == "ArtistX"
+    assert meta2.attrib["Band"] == "BandY"
+    assert meta2.attrib["Song"] == "SongZ"
+    assert meta2.attrib["SongStructureElement"] == "Intro"
+
+
+def test_validator_warns_on_empty_cab_speakers(tmp_path: Path) -> None:
+    from at5_forge.ir.validator import validate_blueprint
+
+    scaffold_preset_workspace(tmp_path / "ws", "EmptySpk")
+    bp = load_blueprint_yaml(tmp_path / "ws" / "03-at5-blueprint.yaml")
+    d = bp.model_dump()
+    d["rig"]["cab"]["speakers"] = []
+    res = validate_blueprint(PresetBlueprint.model_validate(d), _make_sample_inventory())
+    assert res.ok is True
+    assert any(w.code == "EMPTY_CAB_SPEAKERS" for w in res.warnings)
+
 
 def test_compile_rejects_invalid_blueprint(tmp_path: Path) -> None:
     scaffold_preset_workspace(tmp_path / "ws", "Bad")

@@ -120,11 +120,22 @@ def test_blueprint_enforces_vir_angle_pan_and_speaker_counts(tmp_path: Path) -> 
     with pytest.raises(ValidationError):
         PresetBlueprint.model_validate(bad_angle)
 
+    two_speakers = dict(raw)
+    two_speakers["rig"] = dict(raw["rig"])
+    two_speakers["rig"]["cab"] = {**raw["rig"]["cab"], "speakers": ["a", "b"]}
+    assert len(PresetBlueprint.model_validate(two_speakers).rig.cab.speakers) == 2
+
     bad_speakers = dict(raw)
     bad_speakers["rig"] = dict(raw["rig"])
-    bad_speakers["rig"]["cab"] = {**raw["rig"]["cab"], "speakers": ["a", "b"]}
+    bad_speakers["rig"]["cab"] = {**raw["rig"]["cab"], "speakers": ["a", "b", "c"]}
     with pytest.raises(ValidationError):
         PresetBlueprint.model_validate(bad_speakers)
+
+    for bad_name in ("Bad:Tone", "Trail.", "Slash/Tone"):
+        bad_meta = dict(raw)
+        bad_meta["meta"] = {**raw["meta"], "name": bad_name}
+        with pytest.raises(ValidationError):
+            PresetBlueprint.model_validate(bad_meta)
 
 
 def test_validator_catches_typos_unlicensed_and_di_warning(tmp_path: Path) -> None:
@@ -174,3 +185,32 @@ def test_validator_catches_category_mismatch_oob_params_and_invalid_bindings(tmp
     d2["knob_bindings"]["pre_drive_param"] = "WrongDriveKey"
     res2 = validate_blueprint(PresetBlueprint.model_validate(d2), inv)
     assert any(e.code == "INVALID_KNOB_BINDING" for e in res2.errors)
+
+    # amp_geq_params validation & ROOM_PAN_IGNORED warning
+    d3 = bp.model_dump()
+    d3["rig"]["cab"]["room"]["pan"] = 0.8
+    d3["knob_bindings"]["amp_geq_params"] = ["BadGeqBand"]
+    res3 = validate_blueprint(PresetBlueprint.model_validate(d3), inv)
+    assert any(e.code == "INVALID_KNOB_BINDING" and "amp_geq_params" in e.path for e in res3.errors)
+    assert any(w.code == "ROOM_PAN_IGNORED" for w in res3.warnings)
+
+
+def test_targets_anti_goodhart_enforcement_and_class_presets() -> None:
+    from at5_forge.ir.target_presets import build_default_targets
+    from at5_forge.ir.targets import TargetsSpec
+
+    for pcls in ("clean", "crunch", "high_gain", "lead"):
+        t = build_default_targets(pcls, "humbucker_paf")  # type: ignore[arg-type]
+        assert t.preset_class == pcls
+        assert t.spectral.ultrasonic_air.max_db <= -32.0
+
+    for bad_patch in (
+        {"spectral": {"ultrasonic_air": {"min_db": -90.0, "max_db": -28.0}}},
+        {"spectral": {"mid_bark": {"min_db": -2.0, "max_db": -10.0}}},
+        {"dry_core": {"schroeder_r2_min": 0.70}},
+        {"dry_core": {"gate_cliff_max_drop_db_15ms": 30.0}},
+        {"wet_rig": {"true_peak_max_dbtp": -0.2}},
+        {"wet_rig": {"mono_correlation_min": -0.5}},
+    ):
+        with pytest.raises(ValidationError):
+            TargetsSpec.model_validate(bad_patch)

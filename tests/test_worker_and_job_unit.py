@@ -81,6 +81,18 @@ def test_worker_session_ping_render_canary_reflect_and_errors(tmp_path: Path) ->
     c_demo = sess.handle_command({"cmd": "canary", "preset_xml": xml_demo, "preset_name": "D", "sample_rate": 22050})
     assert c_demo["authorized"] is False
 
+    # Canary must also detect right-channel-only demo hiss
+    class _RightOnlyHissEngine(MockPluginEngine):
+        def __call__(self, audio: np.ndarray, sample_rate: int, reset: bool = False) -> np.ndarray:
+            out = super().__call__(audio, sample_rate, reset=reset)
+            rng = np.random.default_rng(123)
+            out[1] = out[1] + (0.25 * rng.standard_normal(out.shape[1])).astype(np.float32)
+            return out
+
+    sess_r = worker.WorkerSession(_RightOnlyHissEngine(), "mock")
+    c_right = sess_r.handle_command({"cmd": "canary", "preset_xml": xml_ok, "preset_name": "ROnly", "sample_rate": 22050})
+    assert c_right["authorized"] is False
+
     refl = sess.handle_command({"cmd": "reflect", "preset_xml": xml_ok, "preset_name": "R"})
     assert refl["ok"] is True and "AmpA" in refl["reflected"] and "CabA" in refl["reflected"]
 

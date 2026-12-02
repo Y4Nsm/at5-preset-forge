@@ -10,6 +10,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 
+from at5_forge.dsp.metrics import _power_spectrum_avg
 from at5_forge.ir.targets import TargetsSpec
 
 
@@ -76,97 +77,64 @@ def evaluate_targets(
                 )
             )
 
+    def _add(name: str, passed_v: bool, hard: bool, measured: float | bool, limit: str, detail: str = "") -> None:
+        checks.append(GateCheckResult(name=name, passed=passed_v, hard=hard, measured=measured, limit=limit, detail=detail))
+
     if "dc_offset_dbfs" in metrics:
         dc = float(metrics["dc_offset_dbfs"])
-        checks.append(GateCheckResult(name="dc_offset_dbfs", passed=dc < -45.0, hard=True, measured=dc, limit="< -45.0 dBFS"))
+        _add("dc_offset_dbfs", dc < -45.0, True, dc, "< -45.0 dBFS")
 
     if "fizz_to_bite_db" in metrics:
         ftb = float(metrics["fizz_to_bite_db"])
-        checks.append(
-            GateCheckResult(
-                name="fizz_to_bite_db",
-                passed=ftb <= targets.dry_core.fizz_to_bite_max_db,
-                hard=True,
-                measured=ftb,
-                limit=f"<= {targets.dry_core.fizz_to_bite_max_db} dB",
-            )
-        )
+        _add("fizz_to_bite_db", ftb <= targets.dry_core.fizz_to_bite_max_db, True, ftb, f"<= {targets.dry_core.fizz_to_bite_max_db} dB")
 
     if "whistle_prominence_db" in metrics:
         wp = float(metrics["whistle_prominence_db"])
-        checks.append(
-            GateCheckResult(
-                name="whistle_prominence_db",
-                passed=wp <= targets.dry_core.whistle_prominence_max_db,
-                hard=False,
-                measured=wp,
-                limit=f"<= {targets.dry_core.whistle_prominence_max_db} dB",
-            )
-        )
+        wfreq = metrics.get("whistle_freq_hz")
+        _add("whistle_prominence_db", wp <= targets.dry_core.whistle_prominence_max_db, False, wp, f"<= {targets.dry_core.whistle_prominence_max_db} dB", f"@ {wfreq} Hz" if wfreq is not None else "")
+
+    if "silence_floor_dbfs" in metrics:
+        sil = float(metrics["silence_floor_dbfs"])
+        _add("silence_floor_dbfs", sil <= targets.dry_core.silence_floor_max_dbfs, False, sil, f"<= {targets.dry_core.silence_floor_max_dbfs} dBFS")
+
+    if "lead_max_20ms_drop_db" in metrics:
+        lead_drop = float(metrics["lead_max_20ms_drop_db"])
+        _add("lead_max_20ms_drop_db", lead_drop <= 12.0, True, lead_drop, "<= 12.0 dB")
 
     if "flub_ratio" in metrics:
         fr = float(metrics["flub_ratio"])
-        checks.append(
-            GateCheckResult(
-                name="flub_ratio",
-                passed=fr <= targets.dry_core.flub_ratio_max,
-                hard=True,
-                measured=fr,
-                limit=f"<= {targets.dry_core.flub_ratio_max}",
-            )
-        )
+        _add("flub_ratio", fr <= targets.dry_core.flub_ratio_max, True, fr, f"<= {targets.dry_core.flub_ratio_max}")
 
     if "gate_cliff_detected" in metrics:
         gc = bool(metrics["gate_cliff_detected"])
-        checks.append(GateCheckResult(name="gate_cliff", passed=not gc, hard=True, measured=gc, limit="False"))
+        _add("gate_cliff", not gc, True, gc, "False")
 
     if "schroeder_r2" in metrics:
         r2 = float(metrics["schroeder_r2"])
-        checks.append(
-            GateCheckResult(
-                name="schroeder_r2",
-                passed=r2 >= targets.dry_core.schroeder_r2_min,
-                hard=True,
-                measured=r2,
-                limit=f">= {targets.dry_core.schroeder_r2_min}",
-            )
-        )
+        _add("schroeder_r2", r2 >= targets.dry_core.schroeder_r2_min, True, r2, f">= {targets.dry_core.schroeder_r2_min}")
 
     if "cr_eff" in metrics:
         cr = float(metrics["cr_eff"])
-        checks.append(
-            GateCheckResult(
-                name="cr_eff",
-                passed=(targets.dry_core.cr_eff_min <= cr <= targets.dry_core.cr_eff_max),
-                hard=False,
-                measured=cr,
-                limit=f"[{targets.dry_core.cr_eff_min}, {targets.dry_core.cr_eff_max}]",
-            )
-        )
+        _add("cr_eff", targets.dry_core.cr_eff_min <= cr <= targets.dry_core.cr_eff_max, False, cr, f"[{targets.dry_core.cr_eff_min}, {targets.dry_core.cr_eff_max}]")
 
     if "true_peak_dbtp" in metrics:
         tp = float(metrics["true_peak_dbtp"])
-        checks.append(
-            GateCheckResult(
-                name="true_peak_dbtp",
-                passed=tp <= targets.wet_rig.true_peak_max_dbtp,
-                hard=True,
-                measured=tp,
-                limit=f"<= {targets.wet_rig.true_peak_max_dbtp} dBTP",
-            )
-        )
+        _add("true_peak_dbtp", tp <= targets.wet_rig.true_peak_max_dbtp, True, tp, f"<= {targets.wet_rig.true_peak_max_dbtp} dBTP")
 
     if "mono_correlation" in metrics:
         mc = float(metrics["mono_correlation"])
-        checks.append(
-            GateCheckResult(
-                name="mono_correlation",
-                passed=mc >= targets.wet_rig.mono_correlation_min,
-                hard=True,
-                measured=mc,
-                limit=f">= {targets.wet_rig.mono_correlation_min}",
-            )
-        )
+        _add("mono_correlation", mc >= targets.wet_rig.mono_correlation_min, True, mc, f">= {targets.wet_rig.mono_correlation_min}")
+
+    wet_bands = metrics.get("wet_long_window_bands_db")
+    if isinstance(wet_bands, dict) and wet_bands:
+        worst_dev = 0.0
+        for bname, bval in wet_bands.items():
+            if bname == "ultrasonic_air":
+                continue
+            br = getattr(targets.spectral, bname, None)
+            if br is not None:
+                worst_dev = max(worst_dev, br.min_db - float(bval), float(bval) - br.max_db)
+        checks.append(GateCheckResult(name="wet_long_window_bands", passed=worst_dev <= 2.0, hard=False, measured=round(worst_dev, 2), limit="<= 2.0 dB outside"))
 
     hard_failures = sum(1 for c in checks if not c.passed and c.hard)
     warnings = sum(1 for c in checks if not c.passed and not c.hard)
@@ -204,9 +172,71 @@ def write_markdown_report(report: DSPReport, path: Path) -> Path:
         "| :--- | :---: | :---: | :--- | :---: |",
     ]
     for chk in report.checks:
+        meas = f"`{chk.measured}` ({chk.detail})" if chk.detail else f"`{chk.measured}`"
         lines.append(
-            f"| `{chk.name}` | {'yes' if chk.hard else 'no'} | `{chk.measured}` | `{chk.limit}` | {'PASS' if chk.passed else 'FAIL'} |"
+            f"| `{chk.name}` | {'yes' if chk.hard else 'no'} | {meas} | `{chk.limit}` | {'PASS' if chk.passed else 'FAIL'} |"
         )
+
+    m = report.metrics
+    telem: list[str] = []
+    for key, label in (
+        ("thd_pct", "THD (%)"),
+        ("even_odd_db", "Even/Odd (dB)"),
+        ("imd_pct", "IMD (%)"),
+        ("drr_db", "DRR (dB)"),
+        ("mono_correlation", "Mono Correlation"),
+        ("true_peak_dbtp", "True Peak (dBTP)"),
+    ):
+        if key in m:
+            telem.append(f"- **{label}:** `{m[key]}`")
+    if telem:
+        lines.extend(["", "## Nonlinear & Stereo Telemetry", "", *telem])
+
+    extra_views: list[str] = []
+    for key, label in (
+        ("clean_chord_bands_db", "Clean Complex Chord Bands (dB)"),
+        ("wet_long_window_bands_db", "Wet Long-Window >=2.5s Bands (dB)"),
+    ):
+        if isinstance(m.get(key), dict):
+            summary = ", ".join(f"{bk}={bv}" for bk, bv in m[key].items())
+            extra_views.append(f"- **{label}:** `{summary}`")
+    if extra_views:
+        lines.extend(["", "## Additional Spectral Views", "", *extra_views])
+
+    ref_cmp = m.get("reference_comparison")
+    if isinstance(ref_cmp, dict):
+        lines.extend(
+            [
+                "",
+                "## Reference Stem Comparison (Advisory Only)",
+                "",
+                f"- **1/2-Oct LSD (dB):** `{ref_cmp.get('lsd_half_oct_db')}`",
+                f"- **Double-Tracked Ref:** `{ref_cmp.get('double_tracked_detected')}` (`rho_LR={ref_cmp.get('rho_lr_ref')}`)",
+            ]
+        )
+        deltas = ref_cmp.get("band_deltas_db")
+        if isinstance(deltas, dict) and deltas:
+            d_str = ", ".join(f"{bk}={bv:+.2f}" for bk, bv in deltas.items())
+            lines.append(f"- **Band Deltas (Preset - Ref, dB):** `{d_str}`")
+        for alert in ref_cmp.get("alerts") or []:
+            lines.append(f"- **Alert:** {alert}")
+
+    wf = m.get("wet_features")
+    if isinstance(wf, dict) and wf:
+        bc = wf.get("band_coherence", {})
+        lfo = wf.get("lfo", {})
+        rev = wf.get("reverb_tail", {})
+        lines.extend(
+            [
+                "",
+                "## Wet-FX Features",
+                "",
+                f"- **Band Coherence:** `{', '.join(f'{k}={v}' for k, v in bc.items())}`",
+                f"- **LFO Modulation:** `detected={lfo.get('lfo_detected')}, rate_hz={lfo.get('lfo_rate_hz')}, depth_db={lfo.get('lfo_depth_db')}`",
+                f"- **Reverb Tail:** `rt60_s={rev.get('rt60_s')}, tail_color_tilt_db={rev.get('tail_color_tilt_db')}`",
+            ]
+        )
+
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -244,11 +274,12 @@ def write_diagnostic_plots(
     ax2.set_xlabel("Time (s)")
 
     ax3 = fig.add_subplot(2, 2, 3)
-    spec = 20.0 * np.log10(np.maximum(np.abs(np.fft.rfft(mono * np.hanning(len(mono)))), 1e-12))
-    freqs = np.fft.rfftfreq(len(mono), 1.0 / sr)
+    pwr = _power_spectrum_avg(x)
+    spec = 10.0 * np.log10(np.maximum(pwr, 1e-24))
+    freqs = np.fft.rfftfreq(x.shape[-1], 1.0 / sr)
     mask = freqs >= 20.0
     ax3.semilogx(freqs[mask], spec[mask], linewidth=0.7, color="#c53030")
-    ax3.set_title("Magnitude Spectrum")
+    ax3.set_title("L/R Power Spectrum")
     ax3.set_xlabel("Hz")
     ax3.set_ylabel("dB")
 

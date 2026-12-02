@@ -98,7 +98,7 @@ def get_param_bounds(
     param_key: str,
     default: tuple[float, float] = (0.0, 10.0),
 ) -> tuple[float, float]:
-    """Read parameter [min, max] bounds from inventory.json with safe fallback."""
+    """Read parameter [min, max] bounds from inventory.json with safe fallback for sparse corpus obs."""
     item = inventory.items.get(slug)
     if item is None:
         return default
@@ -107,10 +107,22 @@ def get_param_bounds(
         return default
     lo = float(pspec.min_val) if pspec.min_val is not None else default[0]
     hi = float(pspec.max_val) if pspec.max_val is not None else default[1]
-    return (lo, hi) if lo < hi else default
+    if lo >= hi:
+        return default
+    if pspec.value_type == "bool" or (0.0 <= lo and hi <= 1.0):
+        return (lo, hi)
+    if 0.0 <= lo and 1.0 < hi <= 10.0 and (hi - lo) < 5.0 and len(pspec.observed_values) <= 8:
+        new_lo = 1.0 if abs(lo - 1.0) < 1e-6 else default[0]
+        return (new_lo, max(hi, default[1]))
+    return (lo, hi)
 
 
-def compute_calibration_loss(metrics: dict[str, Any], targets: TargetsSpec) -> float:
+def compute_calibration_loss(
+    metrics: dict[str, Any],
+    targets: TargetsSpec,
+    *,
+    ref_lsd_weight: float = 0.0,
+) -> float:
     """Compute scalar objective combining hard-gate penalties and 8-band/CR_eff proximity."""
     loss = 0.0
     bands: dict[str, float] = metrics.get("bands_db", {})
@@ -179,15 +191,27 @@ def compute_calibration_loss(metrics: dict[str, Any], targets: TargetsSpec) -> f
     if mc < targets.wet_rig.mono_correlation_min:
         loss += 250.0 * (targets.wet_rig.mono_correlation_min - mc)
 
+    if ref_lsd_weight > 0.0 and "ref_masked_lsd_db" in metrics:
+        loss += ref_lsd_weight * min(float(metrics["ref_masked_lsd_db"]), 12.0)
+
     return round(float(loss), 5)
+
+
+def is_better_candidate(new_hf: int, new_loss: float, best_hf: int, best_loss: float) -> bool:
+    """Lexicographic improvement check: fewer hard failures first, then strictly lower loss."""
+    return (new_hf < best_hf) or (new_hf == best_hf and new_loss < best_loss - 1e-6)
 
 
 class HistoryTracker:
     """Persists calibration iterations and manages atomic .forge-history/best.yaml rollback."""
 
-    def __init__(self, history_dir: Path) -> None:
+    def __init__(self, history_dir: Path, *, reset_history: bool = True) -> None:
         self.history_dir = history_dir
         self.history_dir.mkdir(parents=True, exist_ok=True)
+        self.reset_history = reset_history
+        if reset_history:
+            for stale in self.history_dir.glob("iter_*.yaml"):
+                stale.unlink(missing_ok=True)
         self.best_yaml_path = history_dir / "best.yaml"
         self.best_loss: float = float("inf")
         self.best_hard_failures: int = 10 ** 9
@@ -200,22 +224,26 @@ class HistoryTracker:
         loss: float,
         hard_failures: int,
     ) -> bool:
-        """Persist candidate YAML and promote to best.yaml iff strictly better."""
+        """Persist candidate YAML and promote to best.yaml iff strictly better (when reset_history=True)."""
         idx = len(self.records)
-        iter_path = self.history_dir / f"iter_{idx:03d}_{stage}.yaml"
         yaml_text = yaml.safe_dump(bp.model_dump(), sort_keys=False, allow_unicode=True)
-        iter_path.write_text(yaml_text, encoding="utf-8", newline="\n")
+        is_better = is_better_candidate(hard_failures, loss, self.best_hard_failures, self.best_loss)
 
-        is_better = (hard_failures < self.best_hard_failures) or (
-            hard_failures == self.best_hard_failures and loss < self.best_loss - 1e-6
-        )
-        if is_better or not self.best_yaml_path.exists():
-            self.best_loss = loss
-            self.best_hard_failures = hard_failures
-            self.best_yaml_path.write_text(yaml_text, encoding="utf-8", newline="\n")
-            accepted = True
+        if self.reset_history:
+            iter_path = self.history_dir / f"iter_{idx:03d}_{stage}.yaml"
+            iter_path.write_text(yaml_text, encoding="utf-8", newline="\n")
+            if is_better or not self.best_yaml_path.exists():
+                self.best_loss = loss
+                self.best_hard_failures = hard_failures
+                self.best_yaml_path.write_text(yaml_text, encoding="utf-8", newline="\n")
+                accepted = True
+            else:
+                accepted = False
         else:
-            accepted = False
+            accepted = is_better
+            if accepted:
+                self.best_loss = loss
+                self.best_hard_failures = hard_failures
 
         self.records.append(
             {
@@ -226,7 +254,8 @@ class HistoryTracker:
                 "accepted_as_best": accepted,
             }
         )
-        (self.history_dir / "history.json").write_text(json.dumps(self.records, indent=2) + "\n", encoding="utf-8")
+        hist_name = "history.json" if self.reset_history else "audit_history.json"
+        (self.history_dir / hist_name).write_text(json.dumps(self.records, indent=2) + "\n", encoding="utf-8")
         return accepted
 
     def rollback_to_best(self) -> PresetBlueprint:

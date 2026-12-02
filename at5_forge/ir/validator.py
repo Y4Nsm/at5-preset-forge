@@ -52,6 +52,22 @@ def validate_blueprint(
             "required_tier",
             f"Blueprint declares required_tier={bp.required_tier!r}; users without that collection may hear demo noise.",
         )
+    if not bp.rig.cab.speakers:
+        add_issue(
+            issues,
+            "warning",
+            "EMPTY_CAB_SPEAKERS",
+            "rig.cab.speakers",
+            "rig.cab.speakers is empty; AmpliTube 5 rejects EMPTY_SLOT_GUID in SpeakerModel0..3 and falls back to Brit 80. Specify an explicit speaker slug.",
+        )
+    if bp.rig.cab.room is not None and abs(bp.rig.cab.room.pan - 0.5) > 1e-6:
+        add_issue(
+            issues,
+            "warning",
+            "ROOM_PAN_IGNORED",
+            "rig.cab.room.pan",
+            "AmpliTube 5 Version='2' <Studio> schema has no Cab1_Room_Pan attribute; non-center room.pan is ignored.",
+        )
 
     if inventory is not None:
         amp_item = resolve_and_check_item(

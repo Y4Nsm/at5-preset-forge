@@ -13,14 +13,32 @@ from at5_forge.calibrate.common import (
     get_slot_list,
     restore_original_wet_flags,
 )
+from at5_forge.calibrate.wet_opt import run_stage_3_wet_opt
 from at5_forge.constants import LFO_MIN_INTEGRATION_S
 from at5_forge.dsp.evaluator import compute_drr_db, evaluate_preset_via_daemon, extract_segment
 from at5_forge.dsp.metrics import compute_8_band_parseval
-from at5_forge.dsp.reports import DSPReport, GateCheckResult
+from at5_forge.dsp.profile_ref import ReferenceProfile
+from at5_forge.dsp.reports import DSPReport, GateCheckResult, evaluate_targets
+from at5_forge.dsp.wet_features import extract_wet_features
 from at5_forge.inventory.models import InventoryDocument
 from at5_forge.ir.blueprint import PresetBlueprint
 from at5_forge.ir.targets import TargetsSpec
 from at5_forge.vst3.daemon import DaemonClient
+
+_DRY_CORE_METRIC_KEYS: tuple[str, ...] = (
+    "tau_low_ms",
+    "tau_mid_ms",
+    "flub_ratio",
+    "attack_bloom_db",
+    "schroeder_r2",
+    "max_15ms_drop_db",
+    "gate_cliff_detected",
+    "lead_max_20ms_drop_db",
+    "cr_eff",
+    "thd_pct",
+    "even_odd_db",
+    "imd_pct",
+)
 
 
 def _has_active_wet_fx(bp: PresetBlueprint) -> bool:
@@ -65,61 +83,97 @@ def run_stage_3_wet_rig_audit(
     di_segments: dict[str, tuple[float, float]],
     *,
     dry_audio: np.ndarray | None = None,
+    dry_report: DSPReport | None = None,
     allow_unlicensed: bool = False,
+    calibrate: bool = False,
+    ref_profile: ReferenceProfile | None = None,
+    ref_lsd_weight: float = 0.0,
 ) -> tuple[PresetBlueprint, DSPReport, np.ndarray, StageResult]:
-    """Stage 3: Re-enable time_mod_wet FX, verify DRR / LFO / mono_corr / dBTP, trim output headroom if hot."""
+    """Stage 3: Re-enable time_mod_wet FX, optional Wet-FX search, merge Dry-Core checks, verify DRR/LFO/dBTP."""
     wet_bp = restore_original_wet_flags(bp_dry_calibrated, original_bp)
+    has_wet = _has_active_wet_fx(wet_bp)
+    guide = ref_profile is not None and ref_lsd_weight > 0.0
     evals = 0
 
     ref_dry = dry_audio
-    if ref_dry is None:
-        _, ref_dry = evaluate_preset_via_daemon(
+    dry_rep = dry_report
+    if has_wet and (ref_dry is None or dry_rep is None or "thd_pct" not in dry_rep.metrics):
+        dry_rep, ref_dry = evaluate_preset_via_daemon(
             bp_dry_calibrated, targets, inventory, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
-            include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+            include_tech_probes=True, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+            ref_profile=ref_profile, guide_by_ref=guide,
         )
         evals += 1
 
     report, wet_audio = evaluate_preset_via_daemon(
         wet_bp, targets, inventory, client,
         di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
-        include_tech_probes=True, dry_bypass_wet=False, allow_unlicensed=allow_unlicensed,
+        include_tech_probes=not has_wet, dry_bypass_wet=False, allow_unlicensed=allow_unlicensed,
+        ref_profile=ref_profile, guide_by_ref=guide,
     )
     evals += 1
-    loss_before = compute_calibration_loss(report.metrics, targets)
+    loss_before = compute_calibration_loss(report.metrics, targets, ref_lsd_weight=ref_lsd_weight)
 
     changes: dict[str, Any] = {}
-    tp = float(report.metrics.get("true_peak_dbtp", -6.0))
-    if tp > targets.wet_rig.true_peak_max_dbtp:
+    if calibrate and has_wet:
+        assert ref_dry is not None
+        wet_bp, report, wet_audio, opt_evals, opt_changes = run_stage_3_wet_opt(
+            wet_bp, report, wet_audio, ref_dry, targets, inventory, client,
+            di_audio, di_sr, di_segments,
+            allow_unlicensed=allow_unlicensed, ref_profile=ref_profile, ref_lsd_weight=ref_lsd_weight,
+        )
+        evals += opt_evals
+        changes.update(opt_changes)
+
+    for _ in range(2):
+        tp = float(report.metrics.get("true_peak_dbtp", -6.0))
+        if tp <= targets.wet_rig.true_peak_max_dbtp:
+            break
         margin_db = targets.wet_rig.true_peak_max_dbtp - 0.5 - tp
         scale = 10.0 ** (margin_db / 20.0)
         trimmed = clone_blueprint(wet_bp)
-        trimmed.rig.output_level = round(max(0.1, min(4.0, trimmed.rig.output_level * scale)), 3)
-        report_trim, audio_trim = evaluate_preset_via_daemon(
+        trimmed.rig.output_level = round(max(0.05, min(4.0, trimmed.rig.output_level * scale)), 3)
+        if trimmed.rig.output_level == wet_bp.rig.output_level:
+            break
+        report, wet_audio = evaluate_preset_via_daemon(
             trimmed, targets, inventory, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
-            include_tech_probes=True, dry_bypass_wet=False, allow_unlicensed=allow_unlicensed,
+            include_tech_probes=not has_wet, dry_bypass_wet=False, allow_unlicensed=allow_unlicensed,
+            ref_profile=ref_profile, guide_by_ref=guide,
         )
+        wet_bp = trimmed
         evals += 1
-        wet_bp, report, wet_audio = trimmed, report_trim, audio_trim
         changes["output_level_trim"] = wet_bp.rig.output_level
 
-    has_wet = _has_active_wet_fx(wet_bp)
     if has_wet:
+        assert ref_dry is not None and dry_rep is not None
+        merged_metrics = dict(report.metrics)
+        for key in _DRY_CORE_METRIC_KEYS:
+            if key in dry_rep.metrics:
+                merged_metrics[key] = dry_rep.metrics[key]
+        merged_metrics["wet_features"] = extract_wet_features(wet_audio, di_sr)
+
+        # Long-window >= 2.5 s spectral average within a single contiguous segment (never cross-bleed segments)
+        long_span: tuple[float, float] | None = None
+        for seg_name in ("lead_sustain_decay", "power_chord_sustain", "open_complex_chord"):
+            seg = di_segments.get(seg_name)
+            if seg is not None and (seg[1] - seg[0]) >= LFO_MIN_INTEGRATION_S:
+                long_span = seg
+                break
+        if long_span is not None:
+            long_seg = extract_segment(wet_audio, di_sr, long_span)
+            if long_seg.shape[-1] >= int(LFO_MIN_INTEGRATION_S * di_sr):
+                merged_metrics["wet_long_window_bands_db"] = compute_8_band_parseval(
+                    long_seg, di_sr, tuning_root_hz=targets.tuning_root_hz
+                )
+
+        report = evaluate_targets(wet_bp.meta.name, merged_metrics, targets)
         drr_db = compute_drr_db(ref_dry, wet_audio, di_sr, di_segments)
         report = _append_drr_check(report, drr_db, targets)
         changes["drr_db"] = drr_db
 
-        # Long-window >= 2.5 s spectral average for free-running LFO modulation FX
-        pc_start = di_segments["power_chord_sustain"][0]
-        long_end = min(wet_audio.shape[-1] / di_sr, pc_start + max(LFO_MIN_INTEGRATION_S, 3.0))
-        long_seg = extract_segment(wet_audio, di_sr, (pc_start, long_end))
-        if long_seg.shape[-1] >= int(LFO_MIN_INTEGRATION_S * di_sr):
-            report.metrics["wet_long_window_bands_db"] = compute_8_band_parseval(
-                long_seg, di_sr, tuning_root_hz=targets.tuning_root_hz
-            )
-
-    loss_after = compute_calibration_loss(report.metrics, targets)
+    loss_after = compute_calibration_loss(report.metrics, targets, ref_lsd_weight=ref_lsd_weight)
     return wet_bp, report, wet_audio, StageResult(
         stage="stage_3_wet_rig",
         improved=loss_after < loss_before - 1e-6,

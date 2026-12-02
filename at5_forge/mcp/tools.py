@@ -1,4 +1,4 @@
-"""MCP tool definitions and dispatcher for the 6 progressive at5-preset-forge tools."""
+"""MCP tool dispatcher for the 11 progressive at5-preset-forge tools."""
 
 from __future__ import annotations
 
@@ -16,113 +16,23 @@ from at5_forge.inventory.query import (
     inventory_summary,
 )
 from at5_forge.ir.blueprint import load_blueprint_yaml
-from at5_forge.ir.targets import load_targets_yaml
+from at5_forge.ir.targets import PickupClass, PresetClass, load_targets_yaml
 from at5_forge.ir.validator import validate_blueprint
+from at5_forge.mcp.extra_tools import (
+    run_daemon_control,
+    run_job_status,
+    run_probe_auth,
+    run_render_preview,
+    run_verify_install,
+)
+from at5_forge.mcp.jobs import DEFAULT_JOB_MANAGER
+from at5_forge.mcp.schemas import TOOL_DEFINITIONS
 from at5_forge.paths import resolve_paths
 from at5_forge.templates import scaffold_preset_workspace
-from at5_forge.vst3.daemon import DaemonClient, DaemonServer
+from at5_forge.vst3.connection import connect_or_spawn_daemon, verify_cold_vst3_boot
 from at5_forge.vst3.db_sync import install_preset_to_amplitube
 
-TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "at5_inventory_query",
-        "description": "Progressive 3-level query over local AmpliTube 5 inventory.json (summary, search, or single-slug inspect).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "mode": {"type": "string", "enum": ["summary", "search", "inspect"]},
-                "category": {"type": "string"},
-                "query": {"type": "string"},
-                "slug": {"type": "string"},
-                "licensed_only": {"type": "boolean", "default": False},
-                "limit": {"type": "integer", "default": 15},
-                "inventory_path": {"type": "string"},
-            },
-            "required": ["mode"],
-        },
-    },
-    {
-        "name": "at5_new_preset",
-        "description": "Scaffold a new preset engineering workspace (00-session-log.md, 01-research.md, 02-spec-targets.yaml, 03-at5-blueprint.yaml, 04-calibration-log.md).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "dest_dir": {"type": "string"},
-                "name": {"type": "string"},
-            },
-            "required": ["dest_dir", "name"],
-        },
-    },
-    {
-        "name": "at5_validate",
-        "description": "Validate 03-at5-blueprint.yaml or 02-spec-targets.yaml (schema-only or cross-checked against inventory.json with did_you_mean).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "schema_only": {"type": "boolean", "default": False},
-                "is_targets": {"type": "boolean", "default": False},
-                "inventory_path": {"type": "string"},
-                "allow_unlicensed": {"type": "boolean", "default": False},
-            },
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "at5_compile_or_install",
-        "description": "Compile a validated blueprint YAML into Version='2' .at5p and optionally install atomically into Presets/ + Presets.db.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "blueprint_path": {"type": "string"},
-                "out_path": {"type": "string"},
-                "install": {"type": "boolean", "default": False},
-                "subfolder": {"type": "string", "default": "at5-preset-forge"},
-                "inventory_path": {"type": "string"},
-                "db_path": {"type": "string"},
-                "no_db": {"type": "boolean", "default": False},
-                "allow_unlicensed": {"type": "boolean", "default": False},
-            },
-            "required": ["blueprint_path"],
-        },
-    },
-    {
-        "name": "at5_profile_reference",
-        "description": "Analyze a reference guitar stem WAV/FLAC (double-track L/R aware, 1/2-oct LSD envelope, stem bleed alerts).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "audio_path": {"type": "string"},
-                "tuning_root_hz": {"type": "number", "default": 82.41},
-                "out_json_path": {"type": "string"},
-            },
-            "required": ["audio_path"],
-        },
-    },
-    {
-        "name": "at5_auto_test",
-        "description": "Run DSP testbench evaluation and optional Dry-Core -> Wet-Rig calibration via isolated VST3/mock daemon.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target_path": {"type": "string"},
-                "calibrate": {"type": "boolean", "default": False},
-                "mock": {"type": "boolean", "default": False},
-                "targets_path": {"type": "string"},
-                "di_path": {"type": "string"},
-                "manifest_path": {"type": "string"},
-                "ref_path": {"type": "string"},
-                "inventory_path": {"type": "string"},
-                "vst3_path": {"type": "string"},
-                "state_dir": {"type": "string"},
-                "write_blueprint": {"type": "boolean", "default": False},
-                "allow_unlicensed": {"type": "boolean", "default": False},
-                "out_dir": {"type": "string"},
-            },
-            "required": ["target_path"],
-        },
-    },
-]
+__all__ = ["TOOL_DEFINITIONS", "dispatch_tool"]
 
 
 def _load_inv(inventory_path: str | None) -> InventoryDocument:
@@ -179,7 +89,19 @@ def _run_compile_or_install(args: dict[str, Any]) -> dict[str, Any]:
         sub = str(args.get("subfolder", "at5-preset-forge")).strip("/\\") or "at5-preset-forge"
         dest = Path(str(args["out_path"])) if args.get("out_path") else (paths.presets_dir / sub / f"{bp.meta.name}.at5p")
         db_p = None if args.get("no_db", False) else (Path(str(args["db_path"])) if args.get("db_path") else paths.presets_db_path)
+        prev_bytes = dest.read_bytes() if dest.is_file() else None
         res = install_preset_to_amplitube(xml_text, dest, presets_db_path=db_p)
+        boot_health: dict[str, Any] | None = None
+        if bool(args.get("verify_boot", False)):
+            vst3 = Path(str(args["vst3_path"])) if args.get("vst3_path") else paths.vst3_path
+            try:
+                boot_health = verify_cold_vst3_boot(vst3, use_mock=bool(args.get("mock", False)))
+            except Exception as exc:
+                if prev_bytes is not None:
+                    dest.write_bytes(prev_bytes)
+                else:
+                    dest.unlink(missing_ok=True)
+                raise RuntimeError(f"Cold VST3 boot verification failed (rolled back {dest.name}): {exc}") from exc
         return {
             "ok": True,
             "installed": True,
@@ -187,6 +109,7 @@ def _run_compile_or_install(args: dict[str, Any]) -> dict[str, Any]:
             "db_path": str(res.db_path) if res.db_path is not None else None,
             "db_updated": res.db_updated,
             "warning": res.warning,
+            **({"boot_health": boot_health} if boot_health is not None else {}),
         }
     out_raw = args.get("out_path")
     if not out_raw:
@@ -195,7 +118,7 @@ def _run_compile_or_install(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "installed": False, "out_path": str(written), "schema_version": "2"}
 
 
-def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
+def _execute_auto_test(args: dict[str, Any]) -> dict[str, Any]:
     paths = resolve_paths()
     inv = _load_inv(args.get("inventory_path"))
     bp_path, targets, out_dir, log_path = _resolve_workspace_files(
@@ -213,23 +136,24 @@ def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
     ref_prof = profile_reference_file(Path(str(args["ref_path"])), tuning_root_hz=targets.tuning_root_hz) if args.get("ref_path") else None
 
     state_dir = Path(str(args["state_dir"])) if args.get("state_dir") else paths.daemon_state_dir
-    ephemeral: DaemonServer | None = None
-    if (state_dir / "daemon.json").is_file() and not use_mock and not args.get("vst3_path"):
-        client = DaemonClient.from_state_dir(state_dir)
-    else:
-        vst3 = Path(str(args["vst3_path"])) if args.get("vst3_path") else paths.vst3_path
-        ephemeral = DaemonServer(backend="mock" if use_mock else "vst3", vst3_path=None if use_mock else vst3, state_dir=None)
-        ephemeral.start()
-        client = ephemeral.client()
+    vst3_override = Path(str(args["vst3_path"])) if args.get("vst3_path") else None
+    client, ephemeral = connect_or_spawn_daemon(
+        state_dir=state_dir,
+        use_mock=use_mock,
+        vst3_override=vst3_override,
+        default_vst3_path=paths.vst3_path,
+        max_reloads=25,
+    )
     try:
-        calibrate = bool(args.get("calibrate", False))
         res = run_calibration_pipeline(
             bp, targets, inv, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segs, out_dir=out_dir,
-            calibrate=calibrate, allow_unlicensed=bool(args.get("allow_unlicensed", False)),
+            calibrate=bool(args.get("calibrate", False)),
+            allow_unlicensed=bool(args.get("allow_unlicensed", False)),
             ref_profile=ref_prof,
+            guide_by_ref=bool(args.get("guide_by_ref", False)),
             write_blueprint_path=bp_path if args.get("write_blueprint", False) else None,
-            calibration_log_path=log_path if calibrate else None,
+            calibration_log_path=log_path,
         )
     finally:
         if ephemeral is not None:
@@ -253,12 +177,23 @@ def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _run_auto_test(args: dict[str, Any]) -> dict[str, Any]:
+    if bool(args.get("async_job", False)):
+        job_id = DEFAULT_JOB_MANAGER.submit(lambda: _execute_auto_test(dict(args)))
+        return {"ok": True, "async": True, "job_id": job_id, "status": "running"}
+    return _execute_auto_test(args)
+
+
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Execute one named MCP tool synchronously and return structured dict result."""
+    """Execute one named MCP tool synchronously (or launch async_job) and return dict result."""
     if name == "at5_inventory_query":
         return _run_inventory_query(arguments)
     if name == "at5_new_preset":
-        written = scaffold_preset_workspace(Path(str(arguments["dest_dir"])), str(arguments["name"]))
+        p_cls = cast(PresetClass | None, arguments.get("preset_class"))
+        k_cls = cast(PickupClass | None, arguments.get("pickup_class"))
+        written = scaffold_preset_workspace(
+            Path(str(arguments["dest_dir"])), str(arguments["name"]), preset_class=p_cls, pickup_class=k_cls
+        )
         return {"ok": True, "files": [str(p) for p in written]}
     if name == "at5_validate":
         return _run_validate(arguments)
@@ -273,4 +208,14 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return prof.model_dump()
     if name == "at5_auto_test":
         return _run_auto_test(arguments)
+    if name == "at5_job_status":
+        return run_job_status(arguments)
+    if name == "at5_probe_auth":
+        return run_probe_auth(arguments)
+    if name == "at5_render_preview":
+        return run_render_preview(arguments)
+    if name == "at5_daemon_control":
+        return run_daemon_control(arguments)
+    if name == "at5_verify_install":
+        return run_verify_install(arguments)
     raise ValueError(f"Unknown MCP tool: {name!r}")

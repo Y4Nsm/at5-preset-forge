@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import soundfile as sf
@@ -258,3 +259,104 @@ def test_auto_test_cli_mock_with_reference_and_write_blueprint(tmp_path: Path, c
     assert (ws / "test-report.json").is_file()
     assert (ws / "diagnostic-plots.png").is_file()
     assert (ws / ".forge-history" / "best.yaml").is_file()
+
+    # Non-destructive audit-only run (calibrate=False) preserves best.yaml and history.json, writes audit_history.json
+    best_before = (ws / ".forge-history" / "best.yaml").read_text(encoding="utf-8")
+    hist_before = (ws / ".forge-history" / "history.json").read_text(encoding="utf-8")
+    rc_audit = cli_main([
+        "auto-test", str(ws),
+        "--inventory", str(inv_path),
+        "--di", str(di_wav),
+        "--manifest", str(man_path),
+        "--mock", "--json",
+    ])
+    assert rc_audit in (0, 1)
+    _ = capsys.readouterr()  # type: ignore[attr-defined]
+    assert (ws / ".forge-history" / "best.yaml").read_text(encoding="utf-8") == best_before
+    assert (ws / ".forge-history" / "history.json").read_text(encoding="utf-8") == hist_before
+    assert (ws / ".forge-history" / "audit_history.json").is_file()
+    assert "Calibrated:** `False`" in (ws / "04-calibration-log.md").read_text(encoding="utf-8")
+
+
+def test_post_eq_adapters_and_stage1c_wet_bypass(tmp_path: Path) -> None:
+    from at5_forge.calibrate.post_eq import _build_eq_trials
+    from at5_forge.ir.blueprint import SlotSpec
+
+    inv = _make_rich_inventory()
+    for slug, keys in (
+        ("eq-81", {"HPFreq", "LPFreq", "Low", "Hi", "LowPresence", "HiPresence"}),
+        ("parametric-eq", {"Freq1", "Gain1", "Freq2", "Gain2"}),
+        ("6-band-eq", {"Band100", "Band200", "Band400", "Band3200"}),
+        ("vintage-eq1-a", {"LFAtten", "HFAtten", "HFBoost"}),
+    ):
+        inv.items[slug] = GearItem(
+            slug=slug, display_name=slug, category="rack", guid="00000000-0000-0000-0000-000000000090",
+            authorized=True, params={k: ParamSpec(key=k, min_val=-12.0 if "Gain" in k or "Band" in k else 0.0, max_val=12.0 if "Gain" in k or "Band" in k else 20000.0) for k in keys},
+        )
+        trials = _build_eq_trials(SlotSpec(model=slug), keys, inv)
+        assert len(trials) >= 3
+
+    # Stage 1C Jacobian must bypass is_wet_fx slots while perturbing tone stack
+    from at5_forge.calibrate.common import HistoryTracker
+    from at5_forge.calibrate.dry_core import run_stage_1c_tone_stack_jacobian
+
+    ws = tmp_path / "s1c_ws"
+    scaffold_preset_workspace(ws, "S1CWetBypass")
+    bp = load_blueprint_yaml(ws / "03-at5-blueprint.yaml")
+    d = bp.model_dump()
+    d["rig"]["loop_fx"] = [{"model": "studio-reverb", "bypass": False, "is_wet_fx": True, "params": {"Mix": 50.0, "DecayTime": 2.5}}]
+    bp_wet = PresetBlueprint.model_validate(d)
+    di_audio, di_segs = _make_compact_di(sr=22050)
+
+    seen_wet_bypass: list[str] = []
+
+    class _SpyClient(MockDaemonClient):
+        def render_array(self, preset_xml: str, audio: np.ndarray, sample_rate: int, *, preset_name: str = "ForgePreset", bypass: bool = False) -> tuple[np.ndarray, dict[str, Any]]:
+            seen_wet_bypass.append(preset_xml)
+            return super().render_array(preset_xml, audio, sample_rate, preset_name=preset_name, bypass=bypass)
+
+    tracker = HistoryTracker(tmp_path / "hist_s1c")
+    run_stage_1c_tone_stack_jacobian(
+        bp_wet, TargetsSpec(max_warnings=5), inv, _SpyClient(), di_audio, 22050, di_segs, tracker, max_iters=1
+    )
+    assert seen_wet_bypass
+    import xml.etree.ElementTree as ET
+    for xml_s in seen_wet_bypass:
+        lf = ET.fromstring(xml_s).find("LoopFxA")
+        assert lf is not None and lf.find("Slot0") is not None
+        assert lf.find("Slot0").attrib.get("Bypass") == "1"  # type: ignore[union-attr]
+
+
+def test_guide_by_ref_and_stage3_wet_opt_with_wet_features(tmp_path: Path) -> None:
+    from at5_forge.dsp.profile_ref import profile_reference_audio
+
+    sr = 22050
+    inv = _make_rich_inventory()
+    di_audio, di_segments = _make_compact_di(sr=sr)
+    ws = tmp_path / "wet_opt_ws"
+    scaffold_preset_workspace(ws, "WetOptTone")
+    bp = load_blueprint_yaml(ws / "03-at5-blueprint.yaml")
+    d = bp.model_dump()
+    d["rig"]["loop_fx"] = [
+        {"model": "studio-reverb", "bypass": False, "is_wet_fx": True, "params": {"Mix": 65.0, "DecayTime": 3.5}},
+    ]
+    d["knob_bindings"]["wet_reverb_container"] = "loop_fx"
+    d["knob_bindings"]["wet_reverb_slot_index"] = 0
+    bp_w = PresetBlueprint.model_validate(d)
+
+    t = np.arange(sr * 2, dtype=np.float64) / sr
+    ref_audio = (0.3 * np.sin(2.0 * np.pi * 440.0 * t) + 0.15 * np.sin(2.0 * np.pi * 1200.0 * t)).astype(np.float32)
+    ref_prof = profile_reference_audio(ref_audio, sr)
+    targets = TargetsSpec.model_validate(
+        {"preset_class": "crunch", "max_warnings": 5, "dry_core": {"cr_eff_min": 1.0, "silence_floor_max_dbfs": -40.0}}
+    )
+    res = run_calibration_pipeline(
+        bp_w, targets, inv, MockDaemonClient(),
+        di_audio=di_audio, di_sr=sr, di_segments=di_segments,
+        out_dir=tmp_path / "out_wet_opt", calibrate=True,
+        ref_profile=ref_prof, guide_by_ref=True,
+    )
+    assert res.hard_failures == 0
+    assert "wet_features" in res.report.metrics
+    assert res.reference_comparison is not None
+    assert "masked_lsd_150_6k_db" in res.reference_comparison

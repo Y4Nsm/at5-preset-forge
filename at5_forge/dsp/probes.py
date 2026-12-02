@@ -173,8 +173,11 @@ def generate_synthetic_di_suite(
     i_em = int(round(9.55 * sr))
     out[i_em : i_em + len(em9)] = em9.astype(np.float32)
 
-    # Lead sustain decay (12.0 - 15.5 s)
+    # Lead sustain decay (12.0 - 15.5 s) with smooth 0.15 s half-cosine tail fade-out
     lead = _plucked_chord([tuning_root_hz * 4.0], 3.3, sr, decay_tau_s=0.9) * 0.40
+    fade_n = min(len(lead), int(0.15 * sr))
+    if fade_n > 1:
+        lead[-fade_n:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n)))
     i_ld = int(round(12.1 * sr))
     out[i_ld : i_ld + len(lead)] = lead.astype(np.float32)
 

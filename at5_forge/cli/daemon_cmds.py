@@ -14,6 +14,7 @@ from at5_forge.compiler.compile_at5p import CompileError, compile_blueprint_to_x
 from at5_forge.inventory.models import load_inventory
 from at5_forge.ir.blueprint import load_blueprint_yaml
 from at5_forge.paths import resolve_paths
+from at5_forge.vst3.connection import verify_cold_vst3_boot
 from at5_forge.vst3.daemon import DaemonClient, DaemonServer
 from at5_forge.vst3.db_sync import install_preset_to_amplitube
 
@@ -43,13 +44,32 @@ def handle_install(args: argparse.Namespace) -> int:
     dest_file = Path(args.out) if args.out else (paths.presets_dir / subfolder / f"{bp.meta.name}.at5p")
     db_path = None if args.no_db else (Path(args.db) if args.db else paths.presets_db_path)
 
+    prev_bytes = dest_file.read_bytes() if dest_file.is_file() else None
     res = install_preset_to_amplitube(xml_text, dest_file, presets_db_path=db_path)
+
+    boot_health: dict[str, object] | None = None
+    if bool(getattr(args, "verify_boot", False)):
+        use_mock = bool(getattr(args, "mock", False))
+        vst3_arg = getattr(args, "vst3", None)
+        vst3_path = Path(vst3_arg) if vst3_arg else paths.vst3_path
+        try:
+            boot_health = verify_cold_vst3_boot(vst3_path, use_mock=use_mock)
+        except Exception as exc:
+            if prev_bytes is not None:
+                dest_file.write_bytes(prev_bytes)
+            else:
+                dest_file.unlink(missing_ok=True)
+            err_msg = f"Cold VST3 boot verification failed (rolled back {dest_file.name}): {exc}"
+            print(json.dumps({"ok": False, "error": err_msg, "rolled_back": True}) if args.json else err_msg)
+            return 1
+
     payload = {
         "ok": True,
         "preset_path": str(res.preset_path),
         "db_path": str(res.db_path) if res.db_path is not None else None,
         "db_updated": res.db_updated,
         "warning": res.warning,
+        **({"boot_health": boot_health} if boot_health is not None else {}),
     }
     if args.json:
         print(json.dumps(payload, indent=2))

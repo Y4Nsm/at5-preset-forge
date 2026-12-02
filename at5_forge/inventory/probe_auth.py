@@ -78,21 +78,31 @@ def build_minimal_probe_xml(item: GearItem) -> str:
         elif tag in ("LoopFxB", "LoopFxC"):
             root.append(_empty_container(tag))
         elif tag == "CabA":
+            spk_id = normalize_speaker_guid(item.guid) if cat == "speaker" else spk_empty
+            cab_active = cat in ("cab", "speaker", "mic", "room", "room_mic")
             cab_el = ET.SubElement(
                 root,
                 "CabA",
                 {
-                    "Bypass": "0" if cat == "cab" else "1",
+                    "Bypass": "0" if cab_active else "1",
                     "Mute": "0",
                     "CabModel": item.guid if cat == "cab" else EMPTY_SLOT_GUID,
-                    "SpeakerModel0": spk_empty,
-                    "SpeakerModel1": spk_empty,
-                    "SpeakerModel2": spk_empty,
-                    "SpeakerModel3": spk_empty,
+                    "SpeakerModel0": spk_id,
+                    "SpeakerModel1": spk_id,
+                    "SpeakerModel2": spk_id,
+                    "SpeakerModel3": spk_id,
                     "IRDecimation": "1",
                 },
             )
-            ET.SubElement(cab_el, "Cab")
+            ET.SubElement(
+                cab_el,
+                "Cab",
+                {
+                    **({"Mic0Model": item.guid} if cat == "mic" else {}),
+                    **({"RoomType": item.display_name} if cat == "room" else {}),
+                    **({"RoomMicType": item.display_name} if cat == "room_mic" else {}),
+                },
+            )
         elif tag in ("CabB", "CabC"):
             cab_el = ET.SubElement(
                 root,
@@ -111,7 +121,16 @@ def build_minimal_probe_xml(item: GearItem) -> str:
             ET.SubElement(cab_el, "Cab")
         elif tag == "Studio":
             st = {k: "0" for k in STUDIO_V2_ATTRS}
-            st.update({"OutputVolume": "1", "OutputPan": "0.5", "DI_Pan": "0.5", "DI_Mute": "1", "Cab1_Mic2_Mute": "1", "Cab1_Room_Mute": "1", "Cab1_Bus_Pan": "0.5"})
+            room_mute = "0" if cat in ("room", "room_mic") else "1"
+            st.update({
+                "OutputVolume": "1",
+                "OutputPan": "0.5",
+                "DI_Pan": "0.5",
+                "DI_Mute": "1",
+                "Cab1_Mic2_Mute": "1",
+                "Cab1_Room_Mute": room_mute,
+                "Cab1_Bus_Pan": "0.5",
+            })
             ET.SubElement(root, "Studio", st)
         elif tag == "RackA":
             root.append(_empty_container(tag, item.guid if cat == "rack" else EMPTY_SLOT_GUID, bypassed=(cat != "rack")))
@@ -164,6 +183,7 @@ def probe_inventory_authorization(
     slugs: list[str] | None = None,
     limit: int | None = None,
     reflect_missing_params: bool = True,
+    merge_reflected_params: bool = True,
 ) -> dict[str, int]:
     """Run canary demo-hiss probes across selected inventory items and update authorized flags."""
     if slugs is not None:
@@ -176,11 +196,19 @@ def probe_inventory_authorization(
     probed = 0
     auth_ok = 0
     auth_fail = 0
+    errors = 0
     reflected_items = 0
 
     for item in targets:
         xml_txt = build_minimal_probe_xml(item)
-        res = client.canary(xml_txt, preset_name=f"Probe_{item.slug}")
+        try:
+            res = client.canary(xml_txt, preset_name=f"Probe_{item.slug}")
+        except Exception:
+            errors += 1
+            continue
+        if not res.get("ok", False):
+            errors += 1
+            continue
         is_auth = bool(res.get("authorized", False))
         item.authorized = is_auth
         if "canary_probe" not in item.source_layers:
@@ -191,18 +219,29 @@ def probe_inventory_authorization(
         else:
             auth_fail += 1
 
-        if reflect_missing_params and is_auth and not item.params:
-            refl_resp = client.reflect(xml_txt, preset_name=f"Probe_{item.slug}")
+        if reflect_missing_params and is_auth and (not item.params or merge_reflected_params):
+            try:
+                refl_resp = client.reflect(xml_txt, preset_name=f"Probe_{item.slug}")
+            except Exception:
+                continue
+            if not refl_resp.get("ok", False):
+                continue
             mined_params = _extract_reflected_params(item.category, dict(refl_resp.get("reflected", {})))
             if mined_params:
-                item.params = mined_params
-                if "vst3_reflect" not in item.source_layers:
-                    item.source_layers.append("vst3_reflect")
-                reflected_items += 1
+                added = False
+                for pk, pspec in mined_params.items():
+                    if pk not in item.params:
+                        item.params[pk] = pspec
+                        added = True
+                if added:
+                    if "vst3_reflect" not in item.source_layers:
+                        item.source_layers.append("vst3_reflect")
+                    reflected_items += 1
 
     return {
         "probed": probed,
         "authorized": auth_ok,
         "unauthorized": auth_fail,
+        "errors": errors,
         "reflected_items": reflected_items,
     }

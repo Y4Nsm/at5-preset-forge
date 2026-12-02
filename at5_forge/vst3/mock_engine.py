@@ -259,8 +259,9 @@ class MockPluginEngine:
                     x_l = x_l + mix * tap_l
                     x_r = x_r + mix * tap_r
 
+        studio_vol = float(studio.attrib.get("OutputVolume", "1")) if studio is not None else 1.0
         out_el = root.find("Output")
-        out_gain = float(out_el.attrib.get("Output", "1")) if out_el is not None else 1.0
+        out_gain = (float(out_el.attrib.get("Output", "1")) if out_el is not None else 1.0) * studio_vol
         x_l, x_r = x_l * out_gain, x_r * out_gain
 
         meta = root.find("MetaInfo")

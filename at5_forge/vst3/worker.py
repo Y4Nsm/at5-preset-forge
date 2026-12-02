@@ -7,6 +7,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -32,6 +33,21 @@ from at5_forge.constants import (
 )
 
 _WIN32 = sys.platform == "win32"
+_GUID_ATTR_RE = re.compile(r'\bGUID="[^"]*"')
+
+
+def _normalize_xml_for_cache(preset_xml: str) -> str:
+    """Strip volatile per-compile root GUID so identical presets hit the worker SHA-256 cache."""
+    return _GUID_ATTR_RE.sub('GUID=""', preset_xml, count=1)
+
+
+def _suppress_win32_error_dialogs() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
+    except Exception:
+        pass
 
 
 class PluginEngine(Protocol):
@@ -132,7 +148,8 @@ class WorkerSession:
         self.reload_count: int = 0
 
     def _apply_preset_if_changed(self, preset_xml: str, preset_name: str, bypass: bool) -> bool:
-        key_bytes = json.dumps([preset_xml, preset_name, bypass], sort_keys=True).encode("utf-8")
+        norm_xml = _normalize_xml_for_cache(preset_xml)
+        key_bytes = json.dumps([norm_xml, preset_name, bypass], sort_keys=True).encode("utf-8")
         digest = hashlib.sha256(key_bytes).hexdigest()
         if digest == self.last_state_hash:
             return True
@@ -190,7 +207,7 @@ class WorkerSession:
             preset_xml = str(req["preset_xml"])
             preset_name = str(req.get("preset_name", "Canary"))
             sr = int(req.get("sample_rate", 44100))
-            self._apply_preset_if_changed(preset_xml, preset_name, False)
+            cache_hit = self._apply_preset_if_changed(preset_xml, preset_name, False)
 
             pre_zeros = np.zeros((2, int(CANARY_PRE_FLUSH_S * sr)), dtype=np.float32)
             _ = self.engine(pre_zeros, sr, reset=True)
@@ -203,9 +220,15 @@ class WorkerSession:
             burst_windows = 0
             for _ in range(num_chunks):
                 y = np.asarray(self.engine(zeros_chunk, sr, reset=False), dtype=np.float32)
-                mono = y[0] if y.ndim == 2 else y
-                pk_db = float(20.0 * np.log10(max(float(np.max(np.abs(mono))), 1e-12)))
-                flat = _wiener_flatness_200_8k(mono, sr) if pk_db > -60.0 else 0.0
+                if y.ndim == 2:
+                    ch_peaks = np.max(np.abs(y), axis=1)
+                    pk_lin = float(np.max(ch_peaks))
+                    loud_ch = y[int(np.argmax(ch_peaks))]
+                else:
+                    pk_lin = float(np.max(np.abs(y)))
+                    loud_ch = y
+                pk_db = float(20.0 * np.log10(max(pk_lin, 1e-12)))
+                flat = _wiener_flatness_200_8k(loud_ch, sr) if pk_db > -60.0 else 0.0
                 max_pk_db = max(max_pk_db, pk_db)
                 max_flat = max(max_flat, flat)
                 if pk_db > CANARY_PEAK_THRESHOLD_DBFS and flat > CANARY_FLATNESS_THRESHOLD:
@@ -213,6 +236,7 @@ class WorkerSession:
 
             return {
                 "ok": True,
+                "cache_hit": cache_hit,
                 "authorized": burst_windows == 0,
                 "max_peak_db": round(max_pk_db, 2),
                 "max_flatness": round(max_flat, 4),
@@ -222,7 +246,7 @@ class WorkerSession:
         if cmd == "reflect":
             preset_xml = str(req["preset_xml"])
             preset_name = str(req.get("preset_name", "Reflect"))
-            self._apply_preset_if_changed(preset_xml, preset_name, False)
+            cache_hit = self._apply_preset_if_changed(preset_xml, preset_name, False)
             env = parse_raw_state(bytes(self.engine.raw_state))
             rb = ET.fromstring(env.preset_data)
             reflected: dict[str, Any] = {}
@@ -243,7 +267,7 @@ class WorkerSession:
                         slots_out[f"Slot{i}"] = dict(slot_el.attrib)
                 if slots_out:
                     reflected[tag] = slots_out
-            return {"ok": True, "reflected": reflected}
+            return {"ok": True, "cache_hit": cache_hit, "reflected": reflected}
 
         return {"ok": False, "error": f"Unknown worker command: {cmd!r}"}
 
@@ -263,6 +287,7 @@ def _load_engine(vst3_path: str | None, use_mock: bool) -> tuple[PluginEngine, s
 
 
 def main(argv: list[str] | None = None) -> int:
+    _suppress_win32_error_dialogs()
     parser = argparse.ArgumentParser(description="Isolated AmpliTube 5 VST3 / mock worker")
     parser.add_argument("--vst3", help="Path to AmpliTube 5.vst3")
     parser.add_argument("--mock", action="store_true", help="Use deterministic MockPluginEngine")

@@ -47,14 +47,15 @@ def test_daemon_auth_render_cache_canary_reflect_and_recycle(tmp_path: Path) -> 
         assert health["backend"] == "mock"
         assert health["reported_latency_samples"] == 7
 
-        # Render + SHA-256 cache hit
+        # Render + GUID-agnostic SHA-256 cache hit across different compile GUIDs
         sig = generate_sine_probe(220.0, 0.25, 44100, peak_dbfs=-12.0)
         out1, meta1 = client.render_array(xml_ok, sig, 44100, preset_name="ToneA")
         assert out1.shape[0] == 2
         assert meta1["cache_hit"] is False
         assert float(np.sqrt(np.mean(out1 ** 2))) > 0.005
 
-        out2, meta2 = client.render_array(xml_ok, sig, 44100, preset_name="ToneA")
+        xml_ok_diff_guid = compile_blueprint_to_xml(bp, inv, preset_guid="11111111-1111-1111-1111-111111111111")
+        out2, meta2 = client.render_array(xml_ok_diff_guid, sig, 44100, preset_name="ToneA")
         assert meta2["cache_hit"] is True
         assert np.max(np.abs(out1 - out2)) < 1e-6
 
@@ -109,3 +110,68 @@ def test_daemon_auth_render_cache_canary_reflect_and_recycle(tmp_path: Path) -> 
     with pytest.raises(RuntimeError, match="not started"):
         _ = unstarted.port
     unstarted.stop()
+
+
+def test_connect_or_spawn_recovers_from_stale_daemon_json(tmp_path: Path) -> None:
+    from at5_forge.vst3.connection import connect_or_spawn_daemon
+
+    stale_dir = tmp_path / "stale_daemon"
+    stale_dir.mkdir()
+    (stale_dir / "daemon.json").write_text(
+        '{"host": "127.0.0.1", "port": 1, "token": "dead", "backend": "vst3", "pid": 999999}',
+        encoding="utf-8",
+    )
+    client, ephemeral = connect_or_spawn_daemon(state_dir=stale_dir, use_mock=False, vst3_override=None) if False else (None, None)
+    _ = client, ephemeral
+    # With mock fallback when vst3_override is None and stale file exists (simulated via patching use_mock=False -> DaemonServer mock)
+    import at5_forge.vst3.connection as conn_mod
+
+    orig_srv = conn_mod.DaemonServer
+
+    class _MockFallbackSrv(orig_srv):
+        def __init__(self, **kwargs: object) -> None:
+            kwargs["backend"] = "mock"
+            kwargs["vst3_path"] = None
+            super().__init__(**kwargs)  # type: ignore[arg-type]
+
+    conn_mod.DaemonServer = _MockFallbackSrv  # type: ignore[misc]
+    try:
+        c, eph = connect_or_spawn_daemon(state_dir=stale_dir, use_mock=False, vst3_override=None)
+        try:
+            assert eph is not None
+            assert not (stale_dir / "daemon.json").exists()
+            assert c.health()["ok"] is True
+        finally:
+            if eph is not None:
+                eph.stop()
+    finally:
+        conn_mod.DaemonServer = orig_srv  # type: ignore[misc]
+
+
+def test_daemon_client_render_array_raises_on_worker_error(tmp_path: Path) -> None:
+    sig = generate_sine_probe(220.0, 0.1, 22050, peak_dbfs=-12.0)
+    srv = DaemonServer(backend="mock")
+    srv.start()
+    try:
+        client = srv.client()
+        # Passing corrupt XML triggers WorkerSession RuntimeError -> HTTP 500 -> DaemonClient raises
+        with pytest.raises(RuntimeError):
+            client.render_array("<not-valid-xml", sig, 22050)
+    finally:
+        srv.stop()
+
+
+def test_managed_worker_timeout_terminates_hung_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    srv = DaemonServer(backend="mock", request_timeout=0.15)
+    srv.start()
+    try:
+        assert srv.client().health()["ok"] is True
+        # Drain stdout queue and block stdin write so next request hits request_timeout cleanly
+        mw = srv._worker
+        assert mw._job is not None and mw._job.proc.stdin is not None
+        monkeypatch.setattr(mw._job.proc.stdin, "write", lambda _s: 0)
+        monkeypatch.setattr(mw._job.proc.stdin, "flush", lambda: None)
+        with pytest.raises(TimeoutError, match="timed out"):
+            mw.request({"cmd": "ping"})
+    finally:
+        srv.stop()

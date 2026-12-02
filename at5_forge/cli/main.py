@@ -70,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
     new_cmd = sub.add_parser("new-preset", help="Scaffold a new preset engineering workspace.")
     new_cmd.add_argument("dest_dir", help="Destination directory for preset workspace files.")
     new_cmd.add_argument("--name", required=True, help="Preset name.")
+    new_cmd.add_argument("--preset-class", choices=("clean", "crunch", "high_gain", "lead"), help="Optional target preset class.")
+    new_cmd.add_argument(
+        "--pickup-class",
+        choices=("single_coil_vintage", "humbucker_paf", "humbucker_high_output", "active_emg"),
+        help="Optional guitar pickup class.",
+    )
     new_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     val_cmd = sub.add_parser("validate", help="Validate blueprint or targets YAML.")
@@ -95,6 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     inst_cmd.add_argument("--inventory", help="Override inventory.json path.")
     inst_cmd.add_argument("--db", help="Override Presets.db path.")
     inst_cmd.add_argument("--no-db", action="store_true", help="Skip Presets.db registration.")
+    inst_cmd.add_argument("--verify-boot", action="store_true", help="Run cold VST3 boot check after writing and rollback on crash.")
+    inst_cmd.add_argument("--vst3", help="Override AmpliTube 5.vst3 path for --verify-boot.")
+    inst_cmd.add_argument("--mock", action="store_true", help="Use MockPluginEngine for --verify-boot.")
     inst_cmd.add_argument("--allow-unlicensed", action="store_true", help="Allow authorized=false items.")
     inst_cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -104,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     dae_start.add_argument("--mock", action="store_true", help="Run with MockPluginEngine.")
     dae_start.add_argument("--vst3", help="Override AmpliTube 5.vst3 path.")
     dae_start.add_argument("--port", type=int, default=0, help="HTTP port (default ephemeral).")
-    dae_start.add_argument("--max-reloads", type=int, default=50, help="Recycle worker every N reloads.")
+    dae_start.add_argument("--max-reloads", type=int, default=25, help="Recycle worker every N reloads.")
     dae_start.add_argument("--state-dir", help="Override daemon state directory.")
     dae_start.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -128,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     auto_cmd.add_argument("--di", help="Optional user DI WAV path (default procedural synthetic suite).")
     auto_cmd.add_argument("--manifest", help="Optional DI manifest JSON when passing --di.")
     auto_cmd.add_argument("--ref", help="Optional reference stem WAV/FLAC for advisory comparison.")
+    auto_cmd.add_argument("--guide-by-ref", action="store_true", help="Include bleed-masked 150Hz-6kHz reference LSD in calibration loss.")
     auto_cmd.add_argument("--inventory", help="Override inventory.json path.")
     auto_cmd.add_argument("--mock", action="store_true", help="Run against MockPluginEngine.")
     auto_cmd.add_argument("--vst3", help="Override AmpliTube 5.vst3 path.")

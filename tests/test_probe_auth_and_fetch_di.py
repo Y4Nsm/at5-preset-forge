@@ -86,6 +86,22 @@ def test_probe_xml_and_authorization_reflect_updates_licensed_only() -> None:
     licensed_amps = inventory_search(doc, category="amp", licensed_only=True)
     assert [row["slug"] for row in licensed_amps] == ["custom-amp"]
 
+    # Speaker / mic probe XML activates CabA and error responses do not clobber authorized flag
+    spk_item = GearItem(slug="spk-12", display_name="Spk 12", category="speaker", guid="00000000-0000-0000-0000-000000000107")
+    mic_item = GearItem(slug="mic-57", display_name="Mic 57", category="mic", guid="00000000-0000-0000-0000-000000000108")
+    spk_root = ET.fromstring(build_minimal_probe_xml(spk_item))
+    mic_root = ET.fromstring(build_minimal_probe_xml(mic_item))
+    assert spk_root.find("CabA") is not None and spk_root.find("CabA").attrib["Bypass"] == "0"  # type: ignore[union-attr]
+    assert mic_root.find("./CabA/Cab").attrib["Mic0Model"] == mic_item.guid  # type: ignore[union-attr]
+
+    class _ErrClient:
+        def canary(self, *_a: object, **_kw: object) -> dict[str, object]:
+            return {"ok": False, "error": "boom"}
+
+    err_doc = InventoryDocument(generated_at="2026-12-01T00:00:00Z", items={"s": spk_item})
+    err_stats = probe_inventory_authorization(err_doc, _ErrClient(), slugs=["s"])  # type: ignore[arg-type]
+    assert err_stats["errors"] == 1 and err_doc.items["s"].authorized is None
+
 
 class _QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:

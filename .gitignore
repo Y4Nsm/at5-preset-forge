@@ -26,6 +26,7 @@ inventory.json
 forge.config.json
 .forge-history/
 KICKOFF-PROMPT.md
+workspaces/
 presets/**/diagnostic-plots.png
 presets/**/test-report.json
 presets/**/test-report.md

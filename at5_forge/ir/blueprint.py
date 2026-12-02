@@ -24,7 +24,21 @@ class PresetMeta(BaseModel):
     body: str = "Solid Body"
     pickup_position: str = "Bridge"
     style: str = "None"
+    artist: str = ""
+    band: str = ""
+    song: str = ""
+    song_structure_element: str = "None"
     keywords: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _validate_safe_filename(cls, value: str) -> str:
+        bad = set('\\/:*?"<>|')
+        if any(c in bad or ord(c) < 32 for c in value):
+            raise ValueError("meta.name contains invalid filename characters")
+        if value.endswith((".", " ")):
+            raise ValueError("meta.name must not end with a dot or space")
+        return value
 
 
 class SlotSpec(BaseModel):
@@ -105,8 +119,8 @@ class CabSpec(BaseModel):
     @field_validator("speakers")
     @classmethod
     def _validate_speaker_count(cls, value: list[str]) -> list[str]:
-        if len(value) not in (0, 1, 4):
-            raise ValueError("cab.speakers must contain 0, 1, or 4 speaker slugs")
+        if len(value) not in (0, 1, 2, 4):
+            raise ValueError("cab.speakers must contain 0, 1, 2, or 4 speaker slugs")
         return value
 
 
@@ -147,6 +161,11 @@ class KnobBindings(BaseModel):
     amp_master_param: str | None = None
     post_eq_container: Literal["rack_post", "rack_master"] = "rack_master"
     post_eq_target_slot: int | None = Field(default=None, ge=0, le=5)
+    amp_geq_params: list[str] = Field(default_factory=list)
+    wet_mod_container: Literal["stomp_pre", "stomp_pre_2", "loop_fx", "rack_post", "rack_master"] = "rack_master"
+    wet_mod_slot_index: int | None = Field(default=None, ge=0, le=5)
+    wet_reverb_container: Literal["loop_fx", "rack_post", "rack_master"] = "rack_master"
+    wet_reverb_slot_index: int | None = Field(default=None, ge=0, le=5)
 
 
 class PresetBlueprint(BaseModel):

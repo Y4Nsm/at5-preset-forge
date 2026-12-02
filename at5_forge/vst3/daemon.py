@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import queue
 import secrets
 import sys
 import tempfile
@@ -37,14 +38,47 @@ class DaemonConnectionInfo:
 class _ManagedWorker:
     """Holds an isolated WorkerJob subprocess and serializes NDJSON calls."""
 
-    def __init__(self, backend: str, vst3_path: Path | None, max_reloads: int) -> None:
+    def __init__(
+        self,
+        backend: str,
+        vst3_path: Path | None,
+        max_reloads: int,
+        request_timeout: float = 120.0,
+    ) -> None:
         self.backend = backend
         self.vst3_path = vst3_path
         self.max_reloads = max_reloads
+        self.request_timeout = request_timeout
         self._lock = threading.Lock()
         self._job: WorkerJob | None = None
+        self._stdout_q: queue.Queue[str | None] = queue.Queue()
         self._reloads_since_boot = 0
         self._boot_worker()
+
+    def _start_reader(self, job: WorkerJob) -> queue.Queue[str | None]:
+        q: queue.Queue[str | None] = queue.Queue()
+
+        def _pump() -> None:
+            assert job.proc.stdout is not None
+            try:
+                for line in job.proc.stdout:
+                    q.put(line)
+            finally:
+                q.put(None)
+
+        threading.Thread(target=_pump, daemon=True).start()
+        return q
+
+    def _readline_bounded(self, timeout: float | None = None) -> str:
+        t = self.request_timeout if timeout is None else timeout
+        try:
+            item = self._stdout_q.get(timeout=t)
+        except queue.Empty as exc:
+            self._stop_worker_locked()
+            raise TimeoutError(f"Worker timed out after {t:.1f}s") from exc
+        if item is None:
+            return ""
+        return item.strip()
 
     def _boot_worker(self) -> None:
         cmd = [sys.executable, "-m", "at5_forge.vst3.worker"]
@@ -56,17 +90,18 @@ class _ManagedWorker:
             cmd.extend(["--vst3", str(self.vst3_path)])
 
         job = WorkerJob.spawn(cmd)
-        assert job.proc.stdout is not None
-        ready_line = job.proc.stdout.readline().strip()
+        self._job = job
+        self._stdout_q = self._start_reader(job)
+        boot_timeout = max(90.0 if self.backend == "vst3" else 15.0, self.request_timeout)
+        ready_line = self._readline_bounded(timeout=boot_timeout)
         if not ready_line:
             stderr = job.proc.stderr.read() if job.proc.stderr else ""
-            job.terminate_immediately()
+            self._stop_worker_locked()
             raise RuntimeError(f"Worker failed to start: {stderr}")
         ready = json.loads(ready_line)
         if ready.get("status") != "ready":
-            job.terminate_immediately()
+            self._stop_worker_locked()
             raise RuntimeError(f"Unexpected worker handshake: {ready}")
-        self._job = job
         self._reloads_since_boot = 0
 
     def _stop_worker_locked(self) -> None:
@@ -75,10 +110,13 @@ class _ManagedWorker:
         job = self._job
         self._job = None
         try:
-            if job.proc.poll() is None and job.proc.stdin is not None and job.proc.stdout is not None:
+            if job.proc.poll() is None and job.proc.stdin is not None:
                 job.proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
                 job.proc.stdin.flush()
-                _ = job.proc.stdout.readline()
+                try:
+                    _ = self._stdout_q.get(timeout=2.0)
+                except queue.Empty:
+                    pass
                 job.proc.wait(timeout=3.0)
         except Exception:
             pass
@@ -89,10 +127,10 @@ class _ManagedWorker:
         with self._lock:
             if self._job is None or self._job.proc.poll() is not None:
                 self._boot_worker()
-            assert self._job is not None and self._job.proc.stdin is not None and self._job.proc.stdout is not None
+            assert self._job is not None and self._job.proc.stdin is not None
             self._job.proc.stdin.write(json.dumps(payload) + "\n")
             self._job.proc.stdin.flush()
-            resp_line = self._job.proc.stdout.readline().strip()
+            resp_line = self._readline_bounded()
             if not resp_line:
                 self._stop_worker_locked()
                 raise RuntimeError("Worker closed stdout unexpectedly")
@@ -120,14 +158,17 @@ class DaemonServer:
         host: str = "127.0.0.1",
         port: int = 0,
         token: str | None = None,
-        max_reloads: int = 50,
+        max_reloads: int = 25,
         state_dir: Path | None = None,
+        request_timeout: float = 120.0,
     ) -> None:
         self.host = host
         self.token = token or secrets.token_hex(32)
         self.backend = backend
         self.state_dir = state_dir
-        self._worker = _ManagedWorker(backend=backend, vst3_path=vst3_path, max_reloads=max_reloads)
+        self._worker = _ManagedWorker(
+            backend=backend, vst3_path=vst3_path, max_reloads=max_reloads, request_timeout=request_timeout
+        )
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port = port
@@ -141,13 +182,7 @@ class DaemonServer:
 
     @property
     def info(self) -> DaemonConnectionInfo:
-        return DaemonConnectionInfo(
-            host=self.host,
-            port=self.port,
-            token=self.token,
-            backend=self.backend,
-            pid=os.getpid(),
-        )
+        return DaemonConnectionInfo(host=self.host, port=self.port, token=self.token, backend=self.backend, pid=os.getpid())
 
     def start(self) -> DaemonConnectionInfo:
         server = self
@@ -191,15 +226,13 @@ class DaemonServer:
                     self._send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
                     return
                 body = raw_body
-                if self.path == "/render":
-                    body["cmd"] = "render"
-                    self._send_json(200, server._worker.request(body))
-                elif self.path == "/canary":
-                    body["cmd"] = "canary"
-                    self._send_json(200, server._worker.request(body))
-                elif self.path == "/reflect":
-                    body["cmd"] = "reflect"
-                    self._send_json(200, server._worker.request(body))
+                if self.path in ("/render", "/canary", "/reflect"):
+                    body["cmd"] = self.path.lstrip("/")
+                    try:
+                        resp = server._worker.request(body)
+                        self._send_json(200 if resp.get("ok", True) else 500, resp)
+                    except (TimeoutError, RuntimeError) as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
                 elif self.path == "/shutdown":
                     self._send_json(200, {"ok": True, "stopping": True})
                     threading.Thread(target=server.stop, daemon=True).start()
@@ -243,9 +276,9 @@ class DaemonClient:
         self.timeout = timeout
 
     @classmethod
-    def from_state_dir(cls, state_dir: Path) -> DaemonClient:
+    def from_state_dir(cls, state_dir: Path, *, timeout: float = 120.0) -> DaemonClient:
         data = json.loads((state_dir / "daemon.json").read_text(encoding="utf-8"))
-        return cls(host=str(data["host"]), port=int(data["port"]), token=str(data["token"]))
+        return cls(host=str(data["host"]), port=int(data["port"]), token=str(data["token"]), timeout=timeout)
 
     def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         raw = json.dumps(body).encode("utf-8") if body is not None else None
@@ -264,25 +297,16 @@ class DaemonClient:
         return self._call("GET", "/health")
 
     def render(
-        self,
-        preset_xml: str,
-        input_wav: Path,
-        output_wav: Path,
-        *,
-        preset_name: str = "ForgePreset",
-        bypass: bool = False,
+        self, preset_xml: str, input_wav: Path, output_wav: Path, *, preset_name: str = "ForgePreset", bypass: bool = False
     ) -> dict[str, Any]:
-        return self._call(
-            "POST",
-            "/render",
-            {
-                "preset_xml": preset_xml,
-                "preset_name": preset_name,
-                "bypass": bypass,
-                "input_wav": str(input_wav),
-                "output_wav": str(output_wav),
-            },
-        )
+        payload = {
+            "preset_xml": preset_xml,
+            "preset_name": preset_name,
+            "bypass": bypass,
+            "input_wav": str(input_wav),
+            "output_wav": str(output_wav),
+        }
+        return self._call("POST", "/render", payload)
 
     def render_array(
         self,
@@ -300,6 +324,8 @@ class DaemonClient:
             arr = np.asarray(audio, dtype=np.float32)
             sf.write(str(in_wav), arr.T if arr.ndim == 2 else arr, sample_rate, subtype="FLOAT")
             meta = self.render(preset_xml, in_wav, out_wav, preset_name=preset_name, bypass=bypass)
+            if not meta.get("ok", False):
+                raise RuntimeError(str(meta.get("error", "Worker render failed")))
             out_nf, _ = sf.read(str(out_wav), dtype="float32", always_2d=True)
             return np.ascontiguousarray(out_nf.T, dtype=np.float32), meta
 

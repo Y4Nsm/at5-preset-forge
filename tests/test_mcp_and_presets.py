@@ -100,7 +100,7 @@ def test_mcp_server_jsonrpc_protocol_and_all_6_tools(tmp_path: Path) -> None:
     assert listed is not None
     names = [t["name"] for t in listed["result"]["tools"]]
     assert names == [t["name"] for t in TOOL_DEFINITIONS]
-    assert len(names) == 6
+    assert len(names) == 11
 
     unknown_m = srv.handle_request({"jsonrpc": "2.0", "id": 4, "method": "no/such/method"})
     assert unknown_m is not None and unknown_m["error"]["code"] == -32601
@@ -137,9 +137,9 @@ def test_mcp_server_jsonrpc_protocol_and_all_6_tools(tmp_path: Path) -> None:
     inst_at5p = tmp_path / "installed.at5p"
     p_inst, err = _call_tool(
         srv, 12, "at5_compile_or_install",
-        {"blueprint_path": str(ws / "03-at5-blueprint.yaml"), "out_path": str(inst_at5p), "install": True, "db_path": str(db_path), "inventory_path": str(inv_path)},
+        {"blueprint_path": str(ws / "03-at5-blueprint.yaml"), "out_path": str(inst_at5p), "install": True, "verify_boot": True, "mock": True, "db_path": str(db_path), "inventory_path": str(inv_path)},
     )
-    assert not err and p_inst["db_updated"] is True
+    assert not err and p_inst["db_updated"] is True and p_inst["boot_health"]["ok"] is True
 
     wav_path = tmp_path / "ref.wav"
     t = np.arange(48000, dtype=np.float32) / 48000
@@ -153,6 +153,54 @@ def test_mcp_server_jsonrpc_protocol_and_all_6_tools(tmp_path: Path) -> None:
         {"target_path": str(ws), "inventory_path": str(inv_path), "mock": True, "calibrate": False},
     )
     assert not err and Path(p_auto["report_json"]).is_file() and Path(p_auto["plots_png"]).is_file()
+
+    # Async job + polling via at5_job_status
+    import time
+
+    p_async, err = _call_tool(
+        srv, 15, "at5_auto_test",
+        {"target_path": str(ws), "inventory_path": str(inv_path), "mock": True, "calibrate": False, "async_job": True},
+    )
+    assert not err and p_async["async"] is True
+    job_id = p_async["job_id"]
+    job_res: dict[str, Any] = {}
+    for _ in range(300):
+        job_res, err = _call_tool(srv, 16, "at5_job_status", {"job_id": job_id})
+        assert not err
+        if job_res["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert job_res["status"] == "done" and Path(job_res["result"]["report_json"]).is_file()
+
+    # Probe auth + render preview + verify install + daemon control (mock)
+    p_probe, err = _call_tool(
+        srv, 17, "at5_probe_auth",
+        {"slugs": ["brit-8000"], "inventory_path": str(inv_path), "mock": True, "state_dir": str(tmp_path / "ds_p")},
+    )
+    assert not err and p_probe["probed"] == 1 and p_probe["authorized"] == 1
+
+    prev_wav = tmp_path / "preview.wav"
+    p_prev, err = _call_tool(
+        srv, 18, "at5_render_preview",
+        {"blueprint_path": str(ws / "03-at5-blueprint.yaml"), "out_wav_path": str(prev_wav), "inventory_path": str(inv_path), "mock": True, "state_dir": str(tmp_path / "ds_r")},
+    )
+    assert not err and prev_wav.is_file() and p_prev["sample_rate"] > 0
+
+    p_ver, err = _call_tool(
+        srv, 19, "at5_verify_install",
+        {"at5p_path": str(inst_at5p), "blueprint_path": str(ws / "03-at5-blueprint.yaml"), "db_path": str(db_path), "inventory_path": str(inv_path), "mock": True, "run_dsp_audit": True},
+    )
+    assert not err and p_ver["boot_health"]["ok"] is True and p_ver["xml_match"] is True and p_ver["db"]["integrity"] == "ok" and p_ver["dsp_audit"] is not None
+
+    ds_ctrl = tmp_path / "ds_ctrl"
+    try:
+        p_st, err = _call_tool(srv, 20, "at5_daemon_control", {"action": "start", "mock": True, "state_dir": str(ds_ctrl)})
+        assert not err and p_st["running"] is True
+        p_stat, err = _call_tool(srv, 21, "at5_daemon_control", {"action": "status", "state_dir": str(ds_ctrl)})
+        assert not err and p_stat["running"] is True
+    finally:
+        p_stop, err = _call_tool(srv, 22, "at5_daemon_control", {"action": "stop", "state_dir": str(ds_ctrl)})
+        assert not err and p_stop["running"] is False
 
 
 def test_mcp_stdio_subprocess_roundtrip() -> None:
@@ -172,7 +220,7 @@ def test_mcp_stdio_subprocess_roundtrip() -> None:
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["version"] == __version__
-    assert len(lines[1]["result"]["tools"]) == 6
+    assert len(lines[1]["result"]["tools"]) == 11
 
 
 def test_mcp_content_length_framing_errors_and_tool_edge_cases(tmp_path: Path) -> None:

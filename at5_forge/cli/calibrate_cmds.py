@@ -24,7 +24,7 @@ from at5_forge.inventory.models import load_inventory
 from at5_forge.ir.blueprint import load_blueprint_yaml
 from at5_forge.ir.targets import TargetsSpec, load_targets_yaml
 from at5_forge.paths import resolve_paths
-from at5_forge.vst3.daemon import DaemonClient, DaemonServer
+from at5_forge.vst3.connection import connect_or_spawn_daemon
 
 
 def handle_profile_ref(args: argparse.Namespace) -> int:
@@ -197,20 +197,14 @@ def handle_auto_test(args: argparse.Namespace) -> int:
     ref_prof = profile_reference_file(Path(args.ref), tuning_root_hz=targets.tuning_root_hz) if args.ref else None
 
     state_dir = Path(args.state_dir) if args.state_dir else paths.daemon_state_dir
-    ephemeral_srv: DaemonServer | None = None
-    if (state_dir / "daemon.json").is_file() and not args.mock and not args.vst3:
-        client = DaemonClient.from_state_dir(state_dir)
-    else:
-        backend = "mock" if args.mock else "vst3"
-        vst3_path = Path(args.vst3) if args.vst3 else paths.vst3_path
-        ephemeral_srv = DaemonServer(
-            backend=backend,
-            vst3_path=None if backend == "mock" else vst3_path,
-            max_reloads=50,
-            state_dir=None,
-        )
-        ephemeral_srv.start()
-        client = ephemeral_srv.client()
+    vst3_override = Path(args.vst3) if args.vst3 else None
+    client, ephemeral_srv = connect_or_spawn_daemon(
+        state_dir=state_dir,
+        use_mock=bool(args.mock),
+        vst3_override=vst3_override,
+        default_vst3_path=paths.vst3_path,
+        max_reloads=25,
+    )
 
     try:
         res = run_calibration_pipeline(
@@ -225,8 +219,9 @@ def handle_auto_test(args: argparse.Namespace) -> int:
             calibrate=bool(args.calibrate),
             allow_unlicensed=bool(args.allow_unlicensed),
             ref_profile=ref_prof,
+            guide_by_ref=bool(getattr(args, "guide_by_ref", False)),
             write_blueprint_path=bp_path if args.write_blueprint else None,
-            calibration_log_path=log_path if args.calibrate else None,
+            calibration_log_path=log_path,
         )
     finally:
         if ephemeral_srv is not None:

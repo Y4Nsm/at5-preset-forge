@@ -182,4 +182,108 @@ def test_nonlinear_metrics_cepstrum_and_reports(tmp_path: Path) -> None:
     m_p = write_markdown_report(report, tmp_path / "test-report.md")
     p_p = write_diagnostic_plots(report, hard_out, sr, tmp_path / "diagnostic-plots.png")
     assert j_p.is_file() and m_p.is_file() and p_p.is_file() and p_p.stat().st_size > 1000
+
+    # Stereo L/R power-spectrum averaging avoids mono-sum cancellation & reports whistle_freq_hz
+    t_s = np.arange(sr, dtype=np.float64) / sr
+    tone = 0.3 * np.sin(2.0 * np.pi * 3500.0 * t_s)
+    anti = np.stack([tone, -tone], axis=0)
+    fw_stereo = compute_fizz_and_whistle(anti, sr)
+    assert fw_stereo["whistle_prominence_db"] > 6.0
+    assert 3400.0 <= fw_stereo["whistle_freq_hz"] <= 3600.0
+    bands_stereo = compute_8_band_parseval(anti, sr)
+    assert bands_stereo["presence_bite"] > -3.0
+
+    # Reports enforce lead_max_20ms_drop_db (hard) and silence_floor_dbfs (soft), plus whistle freq detail
+    rep_fail = evaluate_targets(
+        "GateFail",
+        {**metrics, "whistle_prominence_db": 8.0, "whistle_freq_hz": 3515.6, "lead_max_20ms_drop_db": 13.5, "silence_floor_dbfs": -40.0},
+        targets,
+    )
+    assert rep_fail.passed is False
+    assert rep_fail.hard_failures == 1
+    assert any(c.name == "lead_max_20ms_drop_db" and not c.passed and c.hard for c in rep_fail.checks)
+    assert any(c.name == "silence_floor_dbfs" and not c.passed and not c.hard for c in rep_fail.checks)
+    assert any(c.name == "whistle_prominence_db" and "3515.6 Hz" in c.detail for c in rep_fail.checks)
+
+    # compute_lead_gate_cut_db ignores initial 45 ms pick transient and dry-DI end-of-note cutoff,
+    # while catching genuine mid-sustain gate slams
+    from at5_forge.dsp.evaluator import compute_lead_gate_cut_db
+
+    transient_only = np.full(sr, 0.05, dtype=np.float32)
+    transient_only[: int(0.015 * sr)] = 0.8
+    assert compute_lead_gate_cut_db(transient_only, sr) < 12.0
+
+    t_lead = np.arange(int(3.5 * sr), dtype=np.float64) / sr
+    dry_lead = (0.4 * np.exp(-t_lead / 0.9) * np.sin(2.0 * np.pi * 329.6 * t_lead)).astype(np.float32)
+    dry_lead[int(3.3 * sr) :] = 0.0
+    comp_wet = np.where(np.arange(len(dry_lead)) < int(3.3 * sr), 0.25 * np.sin(2.0 * np.pi * 329.6 * t_lead), 0.0).astype(np.float32)
+    assert compute_lead_gate_cut_db(comp_wet, sr, ref_di=dry_lead) < 12.0
+    slammed_wet = comp_wet.copy()
+    slammed_wet[int(1.2 * sr) :] = 0.0
+    assert compute_lead_gate_cut_db(slammed_wet, sr, ref_di=dry_lead) > 12.0
+
+    # HistoryTracker cleans stale iter_*.yaml files and get_param_bounds widens sparse corpus obs
+    from at5_forge.calibrate.common import HistoryTracker, get_param_bounds
+    from at5_forge.inventory.models import GearItem, InventoryDocument, ParamSpec
+
+    hdir = tmp_path / "hist_clean"
+    hdir.mkdir()
+    (hdir / "iter_099_stale.yaml").write_text("stale: true\n", encoding="utf-8")
+    HistoryTracker(hdir)
+    assert not (hdir / "iter_099_stale.yaml").exists()
+
+    sparse_inv = InventoryDocument(
+        generated_at="2026-12-01T00:00:00Z",
+        items={
+            "twin": GearItem(
+                slug="twin",
+                display_name="Twin",
+                category="amp",
+                guid="00000000-0000-0000-0000-000000000001",
+                params={
+                    "Bass": ParamSpec(key="Bass", min_val=5.37, max_val=7.55, observed_values=["5.37", "6.1", "7.55"]),
+                    "Bright": ParamSpec(key="Bright", value_type="bool", min_val=0.0, max_val=1.0, observed_values=["0", "1"]),
+                    "Norm": ParamSpec(key="Norm", value_type="float", min_val=0.2, max_val=0.8, observed_values=["0.2", "0.8"]),
+                    "Reverb": ParamSpec(key="Reverb", value_type="float", min_val=1.0, max_val=2.8, observed_values=["1", "2.8"]),
+                },
+            )
+        },
+    )
+    assert get_param_bounds(sparse_inv, "twin", "Bass") == (0.0, 10.0)
+    assert get_param_bounds(sparse_inv, "twin", "Bright") == (0.0, 1.0)
+    assert get_param_bounds(sparse_inv, "twin", "Norm") == (0.2, 0.8)
+    assert get_param_bounds(sparse_inv, "twin", "Reverb") == (1.0, 10.0)
+
+    # Markdown report prints chk.detail and reference_comparison
+    rep_detail = evaluate_targets(
+        "RefReport",
+        {
+            **metrics,
+            "whistle_prominence_db": 8.0,
+            "whistle_freq_hz": 3515.6,
+            "reference_comparison": {
+                "advisory_only": True,
+                "lsd_half_oct_db": 2.34,
+                "double_tracked_detected": False,
+                "rho_lr_ref": 0.9,
+                "band_deltas_db": {"mid_bark": 1.2},
+                "alerts": [],
+            },
+        },
+        targets,
+    )
+    md_out = write_markdown_report(rep_detail, tmp_path / "detail-report.md").read_text(encoding="utf-8")
+    assert "@ 3515.6 Hz" in md_out and "Reference Stem Comparison" in md_out and "2.34" in md_out
+
+    # profile_ref averages L/R power even when rho_lr >= 0.35 (correlated stereo chorus)
+    from at5_forge.dsp.profile_ref import profile_reference_audio
+
+    t_pr = np.arange(sr, dtype=np.float64) / sr
+    s_base = 0.2 * np.sin(2.0 * np.pi * 440.0 * t_pr)
+    s_3500 = 0.25 * np.sin(2.0 * np.pi * 3500.0 * t_pr)
+    stereo_chorus = np.stack([s_base + s_3500, s_base - s_3500], axis=0)  # rho_lr approx -0.22 -> test correlated:
+    s_corr = np.stack([0.4 * s_base + 0.15 * s_3500, 0.4 * s_base - 0.15 * s_3500], axis=0)
+    prof_corr = profile_reference_audio(s_corr, sr)
+    assert prof_corr.rho_lr >= 0.35 and prof_corr.bands_db["presence_bite"] > -20.0
+    _ = stereo_chorus
     _ = signal

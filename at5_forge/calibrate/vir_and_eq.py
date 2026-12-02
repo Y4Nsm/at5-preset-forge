@@ -11,12 +11,14 @@ from at5_forge.calibrate.common import (
     StageResult,
     clone_blueprint,
     compute_calibration_loss,
-    get_slot_list,
+    is_better_candidate,
 )
+from at5_forge.calibrate.post_eq import run_post_eq_trials, summarize_eq_changes
 from at5_forge.compiler.compile_at5p import compile_blueprint_to_xml
 from at5_forge.constants import VIR_ANGLE_DISCRETE_VALUES, VIR_COARSE_STEP
-from at5_forge.dsp.evaluator import evaluate_preset_via_daemon, extract_segment
+from at5_forge.dsp.evaluator import bypass_wet_slots, evaluate_preset_via_daemon, extract_segment
 from at5_forge.dsp.metrics import compute_cepstrum_comb_delta
+from at5_forge.dsp.profile_ref import ReferenceProfile
 from at5_forge.inventory.models import InventoryDocument
 from at5_forge.ir.blueprint import PresetBlueprint
 from at5_forge.ir.targets import TargetsSpec
@@ -41,9 +43,13 @@ def run_stage_2_vir_and_eq(
     tracker: HistoryTracker,
     *,
     allow_unlicensed: bool = False,
+    ref_profile: ReferenceProfile | None = None,
+    ref_lsd_weight: float = 0.0,
 ) -> tuple[PresetBlueprint, StageResult]:
     """Stage 2: Coarse-fine VIR mic placement (>= 0.06 quantum), dual-mic cepstrum check, bounded post-EQ."""
+    guide = ref_profile is not None and ref_lsd_weight > 0.0
     loss_before = tracker.best_loss
+    hf_before = tracker.best_hard_failures
     evals = 0
     best_cand = clone_blueprint(bp)
 
@@ -62,9 +68,10 @@ def run_stage_2_vir_and_eq(
             cand, targets, inventory, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
             include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+            ref_profile=ref_profile, guide_by_ref=guide,
         )
         evals += 1
-        c_loss = compute_calibration_loss(rep.metrics, targets)
+        c_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
         if tracker.record_candidate("stage_2_vir_coarse", cand, c_loss, rep.hard_failures):
             best_cand = cand
 
@@ -91,9 +98,10 @@ def run_stage_2_vir_and_eq(
             cand, targets, inventory, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
             include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+            ref_profile=ref_profile, guide_by_ref=guide,
         )
         evals += 1
-        c_loss = compute_calibration_loss(rep.metrics, targets)
+        c_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
         if tracker.record_candidate("stage_2_vir_fine", cand, c_loss, rep.hard_failures):
             best_cand = cand
 
@@ -101,8 +109,9 @@ def run_stage_2_vir_and_eq(
     m1 = best_cand.rig.cab.mic_1
     cepstrum_info: dict[str, Any] = {}
     if m1 is not None and m1.enabled and not m1.mute and m1.level_db > -40.0:
-        pc_clip = extract_segment(di_audio, di_sr, di_segments["power_chord_sustain"])
-        single_mic = clone_blueprint(best_cand)
+        pc_span = di_segments.get("power_chord_sustain") or next(iter(di_segments.values()))
+        pc_clip = extract_segment(di_audio, di_sr, pc_span)
+        single_mic = bypass_wet_slots(best_cand)
         assert single_mic.rig.cab.mic_1 is not None
         single_mic.rig.cab.mic_1.mute = True
         xml_ref = compile_blueprint_to_xml(single_mic, inventory, allow_unlicensed=allow_unlicensed)
@@ -120,48 +129,32 @@ def run_stage_2_vir_and_eq(
                     cand, targets, inventory, client,
                     di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
                     include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+                    ref_profile=ref_profile, guide_by_ref=guide,
                 )
                 evals += 1
-                ceps = compute_cepstrum_comb_delta(extract_segment(aud, di_sr, di_segments["power_chord_sustain"]), di_sr, baseline_peak=base_ceps)
+                ceps = compute_cepstrum_comb_delta(extract_segment(aud, di_sr, pc_span), di_sr, baseline_peak=base_ceps)
                 comb_pen = 200.0 * max(0.0, ceps["cepstrum_delta"] - 0.08)
-                c_loss = compute_calibration_loss(rep.metrics, targets) + comb_pen
+                c_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight) + comb_pen
                 if tracker.record_candidate("stage_2_dual_mic", cand, c_loss, rep.hard_failures):
                     best_cand = cand
                     cepstrum_info = ceps
 
-    # Bounded post-cab surgical EQ if post_eq_target_slot bound
-    kb = best_cand.knob_bindings
-    if kb.post_eq_target_slot is not None:
-        slots = get_slot_list(best_cand, kb.post_eq_container)
-        if 0 <= kb.post_eq_target_slot < len(slots):
-            eq_slot = slots[kb.post_eq_target_slot]
-            item = inventory.items.get(eq_slot.model)
-            avail_keys = set(eq_slot.params.keys()) | (set(item.params.keys()) if item else set())
-            trials: list[dict[str, float]] = []
-            if "HPF" in avail_keys:
-                trials.extend([{"HPF": 80.0}, {"HPF": 100.0}])
-            if "LPF" in avail_keys:
-                trials.extend([{"LPF": 8500.0}, {"LPF": 7000.0}])
-            if "HighGain" in avail_keys:
-                trials.extend([{"HighGain": -2.0}, {"HighGain": 2.0}])
-            if "MidGain" in avail_keys:
-                trials.extend([{"MidGain": -2.0}, {"MidGain": 2.0}])
-            for upd in trials:
-                cand = clone_blueprint(best_cand)
-                target_s = get_slot_list(cand, kb.post_eq_container)[kb.post_eq_target_slot]
-                target_s.bypass = False
-                target_s.params.update(upd)
-                rep, _ = evaluate_preset_via_daemon(
-                    cand, targets, inventory, client,
-                    di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
-                    include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
-                )
-                evals += 1
-                c_loss = compute_calibration_loss(rep.metrics, targets)
-                if tracker.record_candidate("stage_2_post_eq", cand, c_loss, rep.hard_failures):
-                    best_cand = cand
+    best_cand, eq_evals = run_post_eq_trials(
+        best_cand,
+        targets,
+        inventory,
+        client,
+        di_audio,
+        di_sr,
+        di_segments,
+        tracker,
+        allow_unlicensed=allow_unlicensed,
+        ref_profile=ref_profile,
+        ref_lsd_weight=ref_lsd_weight,
+    )
+    evals += eq_evals
 
-    improved = tracker.best_loss < loss_before - 1e-6
+    improved = is_better_candidate(tracker.best_hard_failures, tracker.best_loss, hf_before, loss_before)
     final_bp = best_cand if improved else tracker.rollback_to_best()
     return final_bp, StageResult(
         stage="stage_2_vir_eq",
@@ -176,5 +169,6 @@ def run_stage_2_vir_and_eq(
             "mic0_dist": final_bp.rig.cab.mic_0.distance,
             "mic0_angle": final_bp.rig.cab.mic_0.angle,
             **({"cepstrum": cepstrum_info} if cepstrum_info else {}),
+            **summarize_eq_changes(final_bp),
         },
     )

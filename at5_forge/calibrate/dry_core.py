@@ -13,12 +13,14 @@ from at5_forge.calibrate.common import (
     compute_calibration_loss,
     get_param_bounds,
     get_slot_list,
+    is_better_candidate,
     make_stage1a_blueprint,
 )
 from at5_forge.compiler.compile_at5p import compile_blueprint_to_xml
 from at5_forge.dsp.di_loader import align_rendered_audio
-from at5_forge.dsp.evaluator import evaluate_preset_via_daemon, extract_segment
+from at5_forge.dsp.evaluator import bypass_wet_slots, evaluate_preset_via_daemon, extract_segment
 from at5_forge.dsp.metrics import compute_8_band_parseval
+from at5_forge.dsp.profile_ref import ReferenceProfile
 from at5_forge.inventory.models import InventoryDocument
 from at5_forge.ir.blueprint import PresetBlueprint
 from at5_forge.ir.targets import TargetsSpec
@@ -57,6 +59,8 @@ def run_stage_1a_gain(
     tracker: HistoryTracker,
     *,
     allow_unlicensed: bool = False,
+    ref_profile: ReferenceProfile | None = None,
+    ref_lsd_weight: float = 0.0,
 ) -> tuple[PresetBlueprint, StageResult]:
     """Stage 1A: Tune amp gain and optional pre-OD drive with gate off and single dry mic."""
     kb = bp.knob_bindings
@@ -69,7 +73,9 @@ def run_stage_1a_gain(
     cur_gain = float(bp.rig.amp.params.get(gain_key, 0.5 * (lo + hi)))
     span = hi - lo
     gain_grid = sorted({round(max(lo, min(hi, cur_gain + delta * span)), 3) for delta in (-0.30, -0.15, 0.0, 0.15, 0.30)})
+    guide = ref_profile is not None and ref_lsd_weight > 0.0
 
+    best_s1a_hf = 10 ** 9
     best_s1a_loss = float("inf")
     best_gain = cur_gain
     evals = 0
@@ -80,12 +86,12 @@ def run_stage_1a_gain(
             cand, targets, inventory, client,
             di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
             include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+            ref_profile=ref_profile, guide_by_ref=guide,
         )
         evals += 1
-        cand_loss = compute_calibration_loss(rep.metrics, targets)
-        if cand_loss < best_s1a_loss:
-            best_s1a_loss = cand_loss
-            best_gain = gval
+        cand_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
+        if is_better_candidate(rep.hard_failures, cand_loss, best_s1a_hf, best_s1a_loss):
+            best_s1a_hf, best_s1a_loss, best_gain = rep.hard_failures, cand_loss, gval
 
     best_pre: float | None = None
     if kb.pre_drive_slot_index is not None and kb.pre_drive_param is not None:
@@ -105,12 +111,12 @@ def run_stage_1a_gain(
                     cand, targets, inventory, client,
                     di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
                     include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+                    ref_profile=ref_profile, guide_by_ref=guide,
                 )
                 evals += 1
-                cand_loss = compute_calibration_loss(rep.metrics, targets)
-                if cand_loss < best_s1a_loss:
-                    best_s1a_loss = cand_loss
-                    best_pre = pval
+                cand_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
+                if is_better_candidate(rep.hard_failures, cand_loss, best_s1a_hf, best_s1a_loss):
+                    best_s1a_hf, best_s1a_loss, best_pre = rep.hard_failures, cand_loss, pval
 
     candidate = clone_blueprint(bp)
     candidate.rig.amp.params[gain_key] = best_gain
@@ -121,9 +127,10 @@ def run_stage_1a_gain(
         candidate, targets, inventory, client,
         di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
         include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+        ref_profile=ref_profile, guide_by_ref=guide,
     )
     evals += 1
-    loss_after = compute_calibration_loss(rep_full.metrics, targets)
+    loss_after = compute_calibration_loss(rep_full.metrics, targets, ref_lsd_weight=ref_lsd_weight)
     accepted = tracker.record_candidate("stage_1a", candidate, loss_after, rep_full.hard_failures)
     if accepted:
         return candidate, StageResult(
@@ -252,22 +259,31 @@ def run_stage_1c_tone_stack_jacobian(
     *,
     max_iters: int = 2,
     allow_unlicensed: bool = False,
+    ref_profile: ReferenceProfile | None = None,
+    ref_lsd_weight: float = 0.0,
 ) -> tuple[PresetBlueprint, StageResult]:
     """Stage 1C: Coupled tone-stack Ridge Jacobian over short 1.5 s power-chord clip."""
+    guide = ref_profile is not None and ref_lsd_weight > 0.0
     kb = bp.knob_bindings
-    knob_keys = [k for k in (kb.amp_bass_param, kb.amp_mid_param, kb.amp_treble_param, kb.amp_presence_param) if k is not None]
+    knob_keys = [
+        k
+        for k in (kb.amp_bass_param, kb.amp_mid_param, kb.amp_treble_param, kb.amp_presence_param, *kb.amp_geq_params)
+        if k is not None
+    ]
     if not knob_keys:
         return bp, StageResult(stage="stage_1c_tone_stack", skipped=True, loss_before=tracker.best_loss, loss_after=tracker.best_loss, detail="No amp tone-stack knobs bound")
 
     loss_before = tracker.best_loss
-    pc_seg = di_segments["power_chord_sustain"]
+    hf_before = tracker.best_hard_failures
+    pc_seg = di_segments.get("power_chord_sustain") or next(iter(di_segments.values()))
     clip_end = min(pc_seg[1], pc_seg[0] + 1.5)
     clip = extract_segment(di_audio, di_sr, (pc_seg[0], clip_end))
     reported_lat = int(client.health().get("reported_latency_samples", 7))
 
     def measure_bands(cand: PresetBlueprint) -> np.ndarray:
-        xml_txt = compile_blueprint_to_xml(cand, inventory, allow_unlicensed=allow_unlicensed)
-        wet, _ = client.render_array(xml_txt, clip, di_sr, preset_name=cand.meta.name)
+        dry_cand = bypass_wet_slots(cand)
+        xml_txt = compile_blueprint_to_xml(dry_cand, inventory, allow_unlicensed=allow_unlicensed)
+        wet, _ = client.render_array(xml_txt, clip, di_sr, preset_name=dry_cand.meta.name)
         aligned, _ = align_rendered_audio(clip, wet, di_sr, reported_latency_samples=reported_lat)
         bdict = compute_8_band_parseval(aligned, di_sr, tuning_root_hz=targets.tuning_root_hz)
         return np.array([float(bdict[b]) for b in _BAND_ORDER], dtype=np.float64)
@@ -305,14 +321,15 @@ def run_stage_1c_tone_stack_jacobian(
                 cand, targets, inventory, client,
                 di_audio=di_audio, di_sr=di_sr, di_segments=di_segments,
                 include_tech_probes=False, dry_bypass_wet=True, allow_unlicensed=allow_unlicensed,
+                ref_profile=ref_profile, guide_by_ref=guide,
             )
             evals += 1
-            c_loss = compute_calibration_loss(rep.metrics, targets)
+            c_loss = compute_calibration_loss(rep.metrics, targets, ref_lsd_weight=ref_lsd_weight)
             if tracker.record_candidate("stage_1c", cand, c_loss, rep.hard_failures):
                 cur = cand
                 break
 
-    if tracker.best_loss < loss_before - 1e-6:
+    if is_better_candidate(tracker.best_hard_failures, tracker.best_loss, hf_before, loss_before):
         changes: dict[str, Any] = {k: cur.rig.amp.params.get(k) for k in knob_keys}
         return cur, StageResult(stage="stage_1c_tone_stack", improved=True, loss_before=loss_before, loss_after=tracker.best_loss, evaluations=evals, changes=changes)
     return tracker.rollback_to_best(), StageResult(stage="stage_1c_tone_stack", improved=False, rolled_back=True, loss_before=loss_before, loss_after=tracker.best_loss, evaluations=evals, detail="Rolled back tone-stack to best.yaml.")

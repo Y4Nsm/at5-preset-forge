@@ -91,6 +91,10 @@ def _build_cab_a(bp: PresetBlueprint, inventory: InventoryDocument) -> ET.Elemen
     cab_guid, _ = _resolve_item(inventory, cab.model, ("cab",), cab.guid_override)
     if len(cab.speakers) == 4:
         spk_raw = [_resolve_item(inventory, s, ("speaker",))[0] for s in cab.speakers]
+    elif len(cab.speakers) == 2:
+        s0 = _resolve_item(inventory, cab.speakers[0], ("speaker",))[0]
+        s1 = _resolve_item(inventory, cab.speakers[1], ("speaker",))[0]
+        spk_raw = [s0, s0, s1, s1]
     elif len(cab.speakers) == 1:
         single = _resolve_item(inventory, cab.speakers[0], ("speaker",))[0]
         spk_raw = [single, single, single, single]
@@ -153,7 +157,7 @@ def _build_studio_v2(bp: PresetBlueprint) -> ET.Element:
     attrs: dict[str, str] = {k: "0" for k in STUDIO_V2_ATTRS}
     attrs["Bypass"] = "0"
     attrs["Mute"] = "0"
-    attrs["OutputVolume"] = _fmt_scalar(rig.output_level)
+    attrs["OutputVolume"] = "1"
     attrs["OutputPan"] = _fmt_scalar(rig.studio_output_pan)
     attrs["DI_Level"] = _fmt_scalar(rig.di_level_db)
     attrs["DI_Pan"] = "0.5"
@@ -299,6 +303,10 @@ def compile_blueprint_to_xml(
                     "Instrument": bp.meta.instrument,
                     "Body": bp.meta.body,
                     "PickUpPosition": bp.meta.pickup_position,
+                    "Artist": bp.meta.artist,
+                    "Band": bp.meta.band,
+                    "Song": bp.meta.song,
+                    "SongStructureElement": bp.meta.song_structure_element,
                     "KeyWords": bp.meta.keywords,
                     "Type": "Electric Guitar",
                 },
